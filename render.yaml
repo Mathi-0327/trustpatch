@@ -23,5 +23,7 @@ services:
         value: lax
       - key: ENABLE_SEMGREP
         value: "false"
+      - key: PREFER_FAST_PDF
+        value: "true"
       - key: LLM_PROVIDER
         value: none

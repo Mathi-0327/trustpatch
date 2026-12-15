@@ -36,10 +36,11 @@ from app.domain.schemas import (
     VerificationOut,
 )
 from app.domain.state_machine import InvalidStateTransitionError, transition_finding
+from app.fixes.patcher import PatchCheckResult, check_patch_safety
 from app.fixes.templates import propose_template_fix
 from app.fixes.verify import VerificationResultData, VerificationService
 from app.pipeline.context import ScanContext
-from app.pipeline.pipeline import Pipeline
+from app.pipeline.pipeline import Pipeline, build_detection_pipeline
 from app.pipeline.stages import DetectStage, ExplainStage, ParseStage, RemediateStage, ValidateStage
 from app.repositories.base import (
     FindingRecord,
@@ -578,19 +579,204 @@ async def approve_all_fixes(
     fix_repo: FixRepository,
     ver_repo: VerificationRepository,
 ) -> ApproveAllResponse:
-    """Apply all proposed non-info fixes sequentially with verification."""
+    """Apply all proposed non-info fixes and verify in a single re-scan (with safe fallback)."""
     scan = scan_repo.get(user_id, scan_id)
     if scan is None:
         raise AppError("NOT_FOUND", "Scan not found", 404)
 
-    findings = finding_repo.list_for_scan(user_id, scan_id)
-    results: list[VerificationOut] = []
+    all_findings = finding_repo.list_for_scan(user_id, scan_id)
+    eligible = [
+        f
+        for f in all_findings
+        if f.severity != Severity.INFO.value and f.status == FindingStatus.FIX_PROPOSED.value
+    ]
+    if not eligible:
+        return ApproveAllResponse(applied_count=0, resolved_count=0, failed_count=0, results=[])
+
+    # Apply bottom-to-top so earlier line numbers stay aligned across multiple patches
+    eligible_sorted = sorted(eligible, key=lambda x: x.line, reverse=True)
+    working_code = scan.patched_code_text
+    sha_before = sha256_text(working_code)
+
+    applied_items: list[tuple[FindingRecord, FixRecord, PatchCheckResult]] = []
+    rejected_items: list[tuple[FindingRecord, FixRecord, PatchCheckResult]] = []
+
+    for f in eligible_sorted:
+        fix = fix_repo.get_latest_for_finding(f.id)
+        if fix is None:
+            continue
+        is_syntax_fix = f.rule_id.startswith("ERR-")
+        checks, next_code = check_patch_safety(
+            original_code=working_code,
+            diff_text=fix.diff,
+            target_line=f.line,
+            target_end_line=f.end_line,
+            strict_ai_checks=False,
+            language=scan.language,
+            allow_partial_syntax=is_syntax_fix,
+        )
+        applicable = (
+            checks.partial_syntax_applicable() if is_syntax_fix else checks.verification_applicable
+        )
+        if applicable and next_code is not None:
+            working_code = next_code
+            applied_items.append((f, fix, checks))
+        else:
+            rejected_items.append((f, fix, checks))
+
+    if applied_items:
+        rescan_ctx = await build_detection_pipeline().run(
+            ScanContext(
+                raw_code=working_code,
+                filename=scan.filename,
+                language=scan.language,
+                use_ai=False,
+            )
+        )
+        orig_non_info_fps = {
+            f.fingerprint for f in all_findings if f.severity != Severity.INFO.value
+        }
+        new_scan_fps = {
+            nf.fingerprint for nf in rescan_ctx.findings if nf.severity != Severity.INFO
+        }
+        new_issues = [
+            nf
+            for nf in rescan_ctx.findings
+            if nf.severity != Severity.INFO and nf.fingerprint not in orig_non_info_fps
+        ]
+        if any(f.rule_id.startswith("ERR-") for f, _, _ in applied_items):
+            syntax_lines = {
+                ln
+                for f, _, _ in applied_items
+                if f.rule_id.startswith("ERR-")
+                for ln in range(f.line, f.end_line + 1)
+            }
+            new_issues = [
+                nf
+                for nf in new_issues
+                if not nf.rule_id.startswith("ERR-") or nf.line in syntax_lines
+            ]
+
+        # If combined patches cleanly avoided introducing new issues, persist in one pass
+        if not new_issues:
+            now = datetime.now(UTC)
+            sha_after = sha256_text(working_code)
+            scan_repo.save_patched(scan.id, working_code, sha_after)
+
+            analyzers_out = [
+                AnalyzerRunOut(
+                    name=a.name,
+                    version=a.version,
+                    ok=a.ok,
+                    findings=a.findings_count,
+                    ms=a.ms,
+                )
+                for a in rescan_ctx.analyzers
+            ]
+            resolved_ids_all = [
+                f.id
+                for f in all_findings
+                if f.severity != Severity.INFO.value and f.fingerprint not in new_scan_fps
+            ]
+            still_open_ids_all = [
+                f.id
+                for f in all_findings
+                if f.severity != Severity.INFO.value and f.fingerprint in new_scan_fps
+            ]
+
+            for f in all_findings:
+                if (
+                    f.severity != Severity.INFO.value
+                    and f.fingerprint not in new_scan_fps
+                    and f.status != FindingStatus.FALSE_POSITIVE.value
+                ):
+                    finding_repo.update_status(f.id, FindingStatus.VERIFIED.value)
+
+            results: list[VerificationOut] = []
+            resolved_count = 0
+            failed_count = 0
+
+            for f, fix, checks in applied_items:
+                is_resolved = f.fingerprint not in new_scan_fps
+                verdict = Verdict.RESOLVED if is_resolved else Verdict.STILL_OPEN
+                if is_resolved:
+                    fix_repo.set_status(fix.id, FixStatus.APPLIED.value, approved_at=now)
+                    finding_repo.update_status(f.id, FindingStatus.VERIFIED.value)
+                    resolved_count += 1
+                else:
+                    fix_repo.set_status(fix.id, FixStatus.FAILED_VERIFICATION.value)
+                    finding_repo.update_status(f.id, FindingStatus.EXPLAINED.value)
+                    failed_count += 1
+
+                ver_out = VerificationOut(
+                    finding_id=f.id,
+                    verdict=verdict,
+                    resolved=[VerificationFindingRef(finding_id=rid) for rid in resolved_ids_all],
+                    still_open=[
+                        VerificationFindingRef(finding_id=sid) for sid in still_open_ids_all
+                    ],
+                    new_findings=[],
+                    patch_checks=PatchChecksOut(
+                        applies_cleanly=checks.applies_cleanly,
+                        parses=checks.parses,
+                        changed_line_ratio=checks.changed_line_ratio,
+                    ),
+                    code_sha256_before=sha_before,
+                    code_sha256_after=sha_after,
+                    analyzers=analyzers_out,
+                )
+                ver_repo.create(
+                    VerificationRecord(
+                        id=str(uuid.uuid4()),
+                        finding_id=f.id,
+                        fix_id=fix.id,
+                        verdict=verdict.value,
+                        resolved_json=json.dumps(resolved_ids_all),
+                        still_open_json=json.dumps(still_open_ids_all),
+                        new_findings_json="[]",
+                        patch_checks_json=ver_out.patch_checks.model_dump_json(),
+                        sha_before=sha_before,
+                        sha_after=sha_after,
+                        analyzers_json=json.dumps([a.model_dump() for a in analyzers_out]),
+                        created_at=now,
+                    )
+                )
+                results.append(ver_out)
+
+            # Retry any initially skipped patches sequentially (e.g., overlapping lines)
+            for f, _fix, _checks in rejected_items:
+                latest_f = finding_repo.get(user_id, f.id)
+                if latest_f is None or latest_f.status != FindingStatus.FIX_PROPOSED.value:
+                    continue
+                ver = await approve_and_verify_finding(
+                    user_id=user_id,
+                    finding_id=f.id,
+                    custom_diff=None,
+                    scan_repo=scan_repo,
+                    finding_repo=finding_repo,
+                    fix_repo=fix_repo,
+                    ver_repo=ver_repo,
+                )
+                results.append(ver)
+                if ver.verdict == Verdict.RESOLVED:
+                    resolved_count += 1
+                else:
+                    failed_count += 1
+
+            updated_findings = finding_repo.list_for_scan(user_id, scan.id)
+            scan_repo.update_summary(scan.id, compute_summary(updated_findings).model_dump_json())
+            return ApproveAllResponse(
+                applied_count=len(results),
+                resolved_count=resolved_count,
+                failed_count=failed_count,
+                results=results,
+            )
+
+    # Fallback: verify sequentially if combined patch introduced a new issue or failed
+    results = []
     resolved_count = 0
     failed_count = 0
-
-    for f in findings:
-        if f.severity == Severity.INFO.value:
-            continue
+    for f in eligible:
         latest_f = finding_repo.get(user_id, f.id)
         if latest_f is None or latest_f.status != FindingStatus.FIX_PROPOSED.value:
             continue

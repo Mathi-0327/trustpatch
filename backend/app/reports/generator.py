@@ -668,7 +668,14 @@ def render_pdf_report(
     original_code: str = "",
     patched_code: str = "",
 ) -> bytes:
-    """Render PDF via WeasyPrint with blocked url_fetcher, or fpdf2 executive layout."""
+    """Render PDF via fpdf2 fast engine on low-CPU hosts, or WeasyPrint with blocked url_fetcher."""
+    if get_settings().prefer_fast_pdf:
+        return _render_fpdf_report(
+            scan,
+            findings,
+            original_code=original_code,
+            patched_code=patched_code,
+        )
     try:
         from weasyprint import HTML  # type: ignore[import-not-found]
 

@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     enable_semgrep: bool = Field(
         default_factory=lambda: os.environ.get("RENDER", "").lower() != "true"
     )
+    prefer_fast_pdf: bool = Field(
+        default_factory=lambda: os.environ.get("RENDER", "").lower() == "true"
+    )
 
     @field_validator("secret_key")
     @classmethod
