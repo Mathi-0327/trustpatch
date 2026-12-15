@@ -12,6 +12,7 @@ from app.api.audit import router as audit_router
 from app.api.auth import router as auth_router
 from app.api.findings import router as findings_router
 from app.api.fixes import router as fixes_router
+from app.api.health import _cached_analyzer_versions
 from app.api.health import router as health_router
 from app.api.reports import router as reports_router
 from app.api.samples import router as samples_router
@@ -34,9 +35,11 @@ from app.services.retention import run_retention_cleanup
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize DB tables and purge expired scans on startup."""
+    """Initialize DB tables, warm analyzer version cache, and purge expired scans."""
     configure_logging()
     init_db()
+    settings = get_settings()
+    _cached_analyzer_versions(settings.enable_semgrep)
     session = get_session_factory()()
     try:
         run_retention_cleanup(SqlScanRepository(session), SqlReportRepository(session))
@@ -84,6 +87,11 @@ def create_app() -> FastAPI:
     application.include_router(samples_router, prefix="/api")
     application.include_router(reports_router, prefix="/api")
     application.include_router(audit_router, prefix="/api")
+
+    @application.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+    async def root_status() -> dict[str, str]:
+        return {"service": "TrustPatch API", "status": "ok"}
+
     return application
 
 
