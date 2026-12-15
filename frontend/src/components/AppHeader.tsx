@@ -23,7 +23,7 @@ export function AppHeader({ user, health, onLogout }: AppHeaderProps) {
   return (
     <header className="sticky top-0 z-30 h-14 border-b border-tp-border bg-tp-surface/95 backdrop-blur-md">
       <div className="mx-auto flex h-full max-w-[1680px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
-        <div className="flex items-center gap-2 sm:gap-5 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-5 shrink-0">
           <Link
             to="/"
             className="flex items-center gap-1.5 sm:gap-2.5 font-display text-sm sm:text-[15px] font-bold tracking-tight text-tp-ink shrink-0"
@@ -34,7 +34,7 @@ export function AppHeader({ user, health, onLogout }: AppHeaderProps) {
 
           <span className="hidden h-4 w-px bg-tp-border sm:inline-block" aria-hidden="true" />
 
-          <nav className="flex items-center gap-1" aria-label="Primary navigation">
+          <nav className="flex items-center gap-1 shrink-0" aria-label="Primary navigation">
             <Link
               to="/"
               className={`inline-flex items-center gap-1 sm:gap-1.5 rounded-btn px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium whitespace-nowrap transition ${
@@ -63,11 +63,11 @@ export function AppHeader({ user, health, onLogout }: AppHeaderProps) {
 
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           {health && (
-            <div className="relative hidden md:block">
+            <div className="relative hidden lg:block">
               <button
                 type="button"
                 onClick={() => setStatusOpen((v) => !v)}
-                className="inline-flex items-center gap-2 rounded-full border border-tp-border bg-tp-surfaceAlt/70 px-3 py-1 text-[11px] font-medium text-tp-muted hover:border-tp-borderStrong hover:text-tp-ink transition"
+                className="inline-flex items-center gap-2 rounded-full border border-tp-border bg-tp-surfaceAlt/70 px-3 py-1 text-[11px] font-medium whitespace-nowrap text-tp-muted hover:border-tp-borderStrong hover:text-tp-ink transition"
               >
                 <span className="h-2 w-2 rounded-full bg-tp-accent" aria-hidden="true" />
                 <span>Engines Ready</span>

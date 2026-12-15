@@ -8,7 +8,24 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_DEV_VAL = "change-me-generate-with-openssl-rand-hex-32"
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_project_subdir(name: str) -> Path:
+    """Resolve repo directories across local layout (parents[2]) and Docker (/app = parents[1])."""
+    here = Path(__file__).resolve()
+    for idx in (1, 2):
+        if idx < len(here.parents):
+            candidate = here.parents[idx] / name
+            if candidate.exists():
+                return candidate
+    fallback_idx = 2 if len(here.parents) > 2 else len(here.parents) - 1
+    return here.parents[fallback_idx] / name
+
+
+_backend_dir = _resolve_project_subdir("backend")
+_PROJECT_ROOT = (
+    _backend_dir.parent if _backend_dir.exists() else Path(__file__).resolve().parents[1]
+)
 
 
 class Settings(BaseSettings):
@@ -39,9 +56,11 @@ class Settings(BaseSettings):
     llm_model: str = ""
     llm_timeout_seconds: int = 30
 
-    rules_dir: Path = Field(default=_PROJECT_ROOT / "rules")
-    samples_dir: Path = Field(default=_PROJECT_ROOT / "samples")
-    artifacts_dir: Path = Field(default=_PROJECT_ROOT / "data" / "artifacts")
+    rules_dir: Path = Field(default_factory=lambda: _resolve_project_subdir("rules"))
+    samples_dir: Path = Field(default_factory=lambda: _resolve_project_subdir("samples"))
+    artifacts_dir: Path = Field(
+        default_factory=lambda: _resolve_project_subdir("data") / "artifacts"
+    )
     enable_semgrep: bool = True
 
     @field_validator("secret_key")
