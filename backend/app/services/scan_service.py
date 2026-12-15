@@ -1,0 +1,694 @@
+"""Scan orchestration, finding serialisation, and fix/verification service."""
+
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.ai.explain import ExplainService
+from app.ai.remediate import RemediateService
+from app.config import get_settings
+from app.core.errors import AppError
+from app.core.logging import get_logger
+from app.domain.enums import (
+    Confidence,
+    FindingStatus,
+    FixStatus,
+    ScanStatus,
+    Severity,
+    Source,
+    Verdict,
+)
+from app.domain.models import NormalisedFinding
+from app.domain.schemas import (
+    AnalyzerRunOut,
+    ApproveAllResponse,
+    ExplanationOut,
+    FindingOut,
+    FixOut,
+    ImpactOut,
+    NewFindingOut,
+    PatchChecksOut,
+    ScanOut,
+    ScanSummary,
+    VerificationFindingRef,
+    VerificationOut,
+)
+from app.domain.state_machine import InvalidStateTransitionError, transition_finding
+from app.fixes.templates import propose_template_fix
+from app.fixes.verify import VerificationResultData, VerificationService
+from app.pipeline.context import ScanContext
+from app.pipeline.pipeline import Pipeline
+from app.pipeline.stages import DetectStage, ExplainStage, ParseStage, RemediateStage, ValidateStage
+from app.repositories.base import (
+    FindingRecord,
+    FindingRepository,
+    FixRecord,
+    FixRepository,
+    ScanRecord,
+    ScanRepository,
+    VerificationRecord,
+    VerificationRepository,
+)
+from app.repositories.sql import (
+    SqlFindingRepository,
+    SqlFixRepository,
+    SqlScanRepository,
+)
+from app.services.retention import sha256_text
+
+logger = get_logger("trustpatch.scans")
+
+
+def compute_summary(findings: list[FindingRecord]) -> ScanSummary:
+    """Compute severity counts and resolved/open counts from stored findings."""
+    by_sev = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+    resolved = 0
+    open_count = 0
+    for f in findings:
+        sev = f.severity if f.severity in by_sev else "info"
+        by_sev[sev] += 1
+        if f.status in {FindingStatus.VERIFIED.value, FindingStatus.FALSE_POSITIVE.value}:
+            resolved += 1
+        else:
+            open_count += 1
+    return ScanSummary(
+        total=len(findings),
+        by_severity=by_sev,
+        resolved=resolved,
+        open=open_count,
+    )
+
+
+def scan_record_to_out(scan: ScanRecord, finding_count: int) -> ScanOut:
+    """Convert ScanRecord into ScanOut schema."""
+    summary_data = json.loads(scan.summary_json or "{}")
+    summary = ScanSummary.model_validate(summary_data) if summary_data else ScanSummary()
+    analyzers_raw = json.loads(scan.analyzers_json or "[]")
+    analyzers = [AnalyzerRunOut.model_validate(a) for a in analyzers_raw]
+    warnings = [str(w) for w in json.loads(scan.warnings_json or "[]")]
+    return ScanOut(
+        id=scan.id,
+        status=ScanStatus(scan.status),
+        stage=scan.stage,
+        filename=scan.filename,
+        language=scan.language,
+        code_sha256=scan.code_sha256,
+        patched_sha256=scan.patched_sha256,
+        created_at=scan.created_at,
+        summary=summary,
+        analyzers=analyzers,
+        warnings=warnings,
+        ai_explained_count=scan.ai_explained_count,
+        ai_total_count=finding_count,
+    )
+
+
+def finding_record_to_out(
+    rec: FindingRecord,
+    fix: FixRecord | None,
+    ver: VerificationRecord | None,
+) -> FindingOut:
+    """Convert FindingRecord + optional fix/verification into FindingOut schema."""
+    exp = (
+        ExplanationOut.model_validate(json.loads(rec.explanation_json))
+        if rec.explanation_json
+        else None
+    )
+    imp = ImpactOut.model_validate(json.loads(rec.impact_json)) if rec.impact_json else None
+    fix_out = None
+    if fix is not None:
+        fix_out = FixOut(
+            id=fix.id,
+            diff=fix.diff,
+            reasoning=[str(r) for r in json.loads(fix.reasoning_json or "[]")],
+            source=Source(fix.source),
+            status=FixStatus(fix.status),
+        )
+    ver_out = None
+    if ver is not None:
+        ver_out = VerificationOut(
+            finding_id=ver.finding_id,
+            verdict=Verdict(ver.verdict),
+            resolved=[
+                VerificationFindingRef(finding_id=str(fid))
+                for fid in json.loads(ver.resolved_json or "[]")
+            ],
+            still_open=[
+                VerificationFindingRef(finding_id=str(fid))
+                for fid in json.loads(ver.still_open_json or "[]")
+            ],
+            new_findings=[
+                NewFindingOut.model_validate(item)
+                for item in json.loads(ver.new_findings_json or "[]")
+            ],
+            patch_checks=PatchChecksOut.model_validate(json.loads(ver.patch_checks_json or "{}")),
+            code_sha256_before=ver.sha_before,
+            code_sha256_after=ver.sha_after,
+            analyzers=[
+                AnalyzerRunOut.model_validate(a) for a in json.loads(ver.analyzers_json or "[]")
+            ],
+        )
+
+    return FindingOut(
+        id=rec.id,
+        scan_id=rec.scan_id,
+        rule_id=rec.rule_id,
+        source_tool=rec.source_tool,
+        cwe=rec.cwe,
+        owasp=rec.owasp,
+        severity=Severity(rec.severity),
+        confidence=Confidence(rec.confidence),
+        file=rec.file,
+        line=rec.line,
+        end_line=rec.end_line,
+        snippet=rec.snippet,
+        language=rec.language,
+        status=FindingStatus(rec.status),
+        title=rec.title,
+        needs_review=rec.needs_review,
+        explanation=exp,
+        impact=imp,
+        fix=fix_out,
+        verification=ver_out,
+    )
+
+
+def record_to_normalised(rec: FindingRecord) -> NormalisedFinding:
+    """Convert persisted FindingRecord back to domain NormalisedFinding."""
+    return NormalisedFinding(
+        rule_id=rec.rule_id,
+        source_tool=rec.source_tool,
+        cwe=rec.cwe,
+        owasp=rec.owasp,
+        severity=Severity(rec.severity),
+        confidence=Confidence(rec.confidence),
+        file=rec.file,
+        line=rec.line,
+        end_line=rec.end_line,
+        snippet=rec.snippet,
+        language=rec.language,
+        title=rec.title,
+        category="general",
+        fingerprint=rec.fingerprint,
+        enclosing_function=rec.enclosing_function,
+        needs_review=rec.needs_review,
+    )
+
+
+async def execute_scan_job(
+    scan_id: str,
+    user_id: str,
+    use_ai: bool,
+    session_factory: sessionmaker[Session],
+) -> None:
+    """Background task executing Parse -> Detect -> Explain -> Remediate and persisting."""
+    db = session_factory()
+    try:
+        scan_repo = SqlScanRepository(db)
+        finding_repo = SqlFindingRepository(db)
+        fix_repo = SqlFixRepository(db)
+
+        scan = scan_repo.get(user_id, scan_id)
+        if scan is None:
+            return
+
+        scan_repo.update_status(scan_id, ScanStatus.RUNNING.value, "parse")
+        ctx = ScanContext(
+            raw_code=scan.code_text,
+            filename=scan.filename,
+            language=scan.language,
+            use_ai=use_ai,
+            code_text=scan.code_text,
+            code_sha256=scan.code_sha256,
+        )
+
+        async def _on_stage(stage_name: str) -> None:
+            scan_repo.update_status(scan_id, ScanStatus.RUNNING.value, stage_name)
+
+        pipeline = Pipeline([ParseStage(), DetectStage(), ExplainStage(), RemediateStage()])
+        ctx = await pipeline.run(ctx, on_stage=_on_stage)
+
+        now = datetime.now(UTC)
+        finding_records: list[FindingRecord] = []
+        fix_records: list[FixRecord] = []
+
+        for f in ctx.findings:
+            fid = str(uuid.uuid4())
+            exp = ctx.explanations.get(f.fingerprint)
+            imp = ctx.impacts.get(f.fingerprint)
+            fix_data = ctx.fixes.get(f.fingerprint)
+
+            status = FindingStatus.EXPLAINED.value if exp else FindingStatus.DETECTED.value
+            if fix_data is not None:
+                status = FindingStatus.FIX_PROPOSED.value
+
+            exp_json = (
+                json.dumps(
+                    {
+                        "what": exp.what,
+                        "why_it_matters": exp.why_it_matters,
+                        "how_exploited": exp.how_exploited,
+                        "how_to_fix": exp.how_to_fix,
+                        "source": exp.source.value,
+                    }
+                )
+                if exp
+                else None
+            )
+            imp_json = (
+                json.dumps(
+                    {
+                        "who_is_affected": imp.who_is_affected,
+                        "level": imp.level,
+                        "story": imp.story,
+                    }
+                )
+                if imp
+                else None
+            )
+
+            finding_records.append(
+                FindingRecord(
+                    id=fid,
+                    scan_id=scan_id,
+                    rule_id=f.rule_id,
+                    source_tool=f.source_tool,
+                    cwe=f.cwe,
+                    owasp=f.owasp,
+                    severity=f.severity.value,
+                    confidence=f.confidence.value,
+                    file=f.file,
+                    line=f.line,
+                    end_line=f.end_line,
+                    snippet=f.snippet,
+                    language=f.language,
+                    status=status,
+                    title=f.title,
+                    needs_review=f.needs_review,
+                    fingerprint=f.fingerprint,
+                    enclosing_function=f.enclosing_function,
+                    explanation_json=exp_json,
+                    impact_json=imp_json,
+                    created_at=now,
+                )
+            )
+
+            if fix_data is not None:
+                fix_records.append(
+                    FixRecord(
+                        id=str(uuid.uuid4()),
+                        finding_id=fid,
+                        diff=fix_data.diff,
+                        reasoning_json=json.dumps(fix_data.reasoning),
+                        source=fix_data.source,
+                        status=FixStatus.PROPOSED.value,
+                        checks_json=json.dumps(fix_data.checks),
+                        created_at=now,
+                    )
+                )
+
+        if finding_records:
+            finding_repo.bulk_create(finding_records)
+        for fix_rec in fix_records:
+            fix_repo.create(fix_rec)
+
+        summary = compute_summary(finding_records)
+        analyzers_payload = [
+            {
+                "name": a.name,
+                "version": a.version,
+                "ok": a.ok,
+                "findings": a.findings_count,
+                "ms": a.ms,
+            }
+            for a in ctx.analyzers
+        ]
+        scan_repo.update_status(
+            scan_id=scan_id,
+            status=ScanStatus.COMPLETED.value,
+            stage="completed",
+            summary_json=summary.model_dump_json(),
+            analyzers_json=json.dumps(analyzers_payload),
+            warnings_json=json.dumps(ctx.warnings),
+            ai_explained_count=ctx.ai_explained_count,
+        )
+        logger.info("scan_completed", extra={"extra_fields": {"scan_id": scan_id}})
+    except Exception:
+        logger.exception("scan_failed", extra={"extra_fields": {"scan_id": scan_id}})
+        SqlScanRepository(db).update_status(
+            scan_id,
+            ScanStatus.FAILED.value,
+            "failed",
+            warnings_json=json.dumps(["Scan failed due to internal error"]),
+        )
+    finally:
+        db.close()
+
+
+async def create_scan_record(
+    user_id: str,
+    filename: str,
+    language: str,
+    raw_code: str,
+    scan_repo: ScanRepository,
+    *,
+    is_demo: bool = False,
+) -> ScanRecord:
+    """Validate input synchronously and persist queued ScanRecord."""
+    ctx = await ValidateStage().run(
+        ScanContext(raw_code=raw_code, filename=filename, language=language)
+    )
+    settings = get_settings()
+    now = datetime.now(UTC)
+    if is_demo:
+        expires_at = now + timedelta(days=settings.demo_retention_days)
+    elif settings.retention_days <= 0:
+        expires_at = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+    else:
+        expires_at = now + timedelta(days=settings.retention_days)
+
+    rec = ScanRecord(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        filename=ctx.filename,
+        language=ctx.language,
+        code_text=ctx.code_text,
+        patched_code_text=ctx.code_text,
+        code_sha256=ctx.code_sha256,
+        patched_sha256=ctx.code_sha256,
+        status=ScanStatus.QUEUED.value,
+        stage="queued",
+        summary_json=ScanSummary().model_dump_json(),
+        analyzers_json="[]",
+        warnings_json="[]",
+        ai_explained_count=0,
+        created_at=now,
+        expires_at=expires_at,
+    )
+    return scan_repo.create(rec)
+
+
+def _ver_data_to_out(ver: VerificationResultData) -> VerificationOut:
+    return VerificationOut(
+        finding_id=ver.finding_id,
+        verdict=ver.verdict,
+        resolved=[VerificationFindingRef(finding_id=fid) for fid in ver.resolved_ids],
+        still_open=[VerificationFindingRef(finding_id=fid) for fid in ver.still_open_ids],
+        new_findings=[
+            NewFindingOut(
+                rule_id=n.rule_id,
+                line=n.line,
+                severity=n.severity,
+                title=n.title,
+            )
+            for n in ver.new_findings
+        ],
+        patch_checks=PatchChecksOut(
+            applies_cleanly=ver.patch_checks.applies_cleanly,
+            parses=ver.patch_checks.parses,
+            changed_line_ratio=ver.patch_checks.changed_line_ratio,
+        ),
+        code_sha256_before=ver.code_sha256_before,
+        code_sha256_after=ver.code_sha256_after,
+        analyzers=[
+            AnalyzerRunOut(
+                name=a.name,
+                version=a.version,
+                ok=a.ok,
+                findings=a.findings_count,
+                ms=a.ms,
+            )
+            for a in ver.analyzers
+        ],
+    )
+
+
+async def approve_and_verify_finding(
+    user_id: str,
+    finding_id: str,
+    custom_diff: str | None,
+    scan_repo: ScanRepository,
+    finding_repo: FindingRepository,
+    fix_repo: FixRepository,
+    ver_repo: VerificationRepository,
+) -> VerificationOut:
+    """Approve proposed (or custom demo) patch, apply to copy, and run VerificationService."""
+    finding = finding_repo.get(user_id, finding_id)
+    if finding is None:
+        raise AppError("NOT_FOUND", "Finding not found", 404)
+    scan = scan_repo.get(user_id, finding.scan_id)
+    if scan is None:
+        raise AppError("NOT_FOUND", "Scan not found", 404)
+
+    fix = fix_repo.get_latest_for_finding(finding_id)
+    diff_to_apply = custom_diff if custom_diff is not None else (fix.diff if fix else None)
+    if not diff_to_apply:
+        raise AppError("NO_FIX", "No proposed fix available for this finding", 409)
+
+    current_status = FindingStatus(finding.status)
+    try:
+        if custom_diff is not None and current_status == FindingStatus.EXPLAINED:
+            # Allow demoing custom bad patch from explained or fix_proposed
+            pass
+        else:
+            transition_finding(current_status, FindingStatus.APPROVED)
+    except InvalidStateTransitionError as exc:
+        raise AppError("CONFLICT", str(exc), 409) from exc
+
+    if fix is None:
+        fix = fix_repo.create(
+            FixRecord(
+                id=str(uuid.uuid4()),
+                finding_id=finding_id,
+                diff=diff_to_apply,
+                reasoning_json=json.dumps(["Custom patch submitted for verification"]),
+                source=Source.TEMPLATE.value,
+                status=FixStatus.APPROVED.value,
+                checks_json="{}",
+                created_at=datetime.now(UTC),
+                approved_at=datetime.now(UTC),
+            )
+        )
+    else:
+        fix_repo.set_status(fix.id, FixStatus.APPROVED.value, approved_at=datetime.now(UTC))
+    finding_repo.update_status(finding_id, FindingStatus.APPROVED.value)
+
+    all_findings = finding_repo.list_for_scan(user_id, scan.id)
+    existing_pairs = [(f.id, record_to_normalised(f)) for f in all_findings]
+    target_norm = record_to_normalised(finding)
+
+    # Re-locate target line against current patched_code_text if prior fixes shifted lines
+    current_code = scan.patched_code_text
+    if custom_diff is None and fix is not None:
+        # Try verifying provided diff; if it fails due to line shift, regenerate on current_code
+        ver_data = await VerificationService().verify_patch(
+            original_code=current_code,
+            diff_text=diff_to_apply,
+            target_finding_id=finding_id,
+            target_finding=target_norm,
+            existing_findings=existing_pairs,
+            filename=scan.filename,
+            language=scan.language,
+        )
+        if ver_data.verdict == Verdict.PATCH_REJECTED and not ver_data.patch_checks.applies_cleanly:
+            # Re-detect target on current_code and regenerate template fix
+            det_ctx = await Pipeline([ParseStage(), DetectStage()]).run(
+                ScanContext(
+                    raw_code=current_code,
+                    filename=scan.filename,
+                    language=scan.language,
+                    code_text=current_code,
+                )
+            )
+            relocated = next(
+                (f for f in det_ctx.findings if f.fingerprint == target_norm.fingerprint),
+                None,
+            )
+            if relocated is not None:
+                tpl = propose_template_fix(relocated, current_code)
+                if tpl is not None:
+                    diff_to_apply = tpl.diff
+                    ver_data = await VerificationService().verify_patch(
+                        original_code=current_code,
+                        diff_text=diff_to_apply,
+                        target_finding_id=finding_id,
+                        target_finding=relocated,
+                        existing_findings=existing_pairs,
+                        filename=scan.filename,
+                        language=scan.language,
+                    )
+    else:
+        ver_data = await VerificationService().verify_patch(
+            original_code=current_code,
+            diff_text=diff_to_apply,
+            target_finding_id=finding_id,
+            target_finding=target_norm,
+            existing_findings=existing_pairs,
+            filename=scan.filename,
+            language=scan.language,
+        )
+
+    now = datetime.now(UTC)
+    if ver_data.verdict == Verdict.RESOLVED and ver_data.patched_code is not None:
+        scan_repo.save_patched(
+            scan.id,
+            ver_data.patched_code,
+            sha256_text(ver_data.patched_code),
+        )
+        fix_repo.set_status(fix.id, FixStatus.APPLIED.value, approved_at=now)
+        for rid in ver_data.resolved_ids:
+            rec = finding_repo.get(user_id, rid)
+            if rec and rec.status != FindingStatus.FALSE_POSITIVE.value:
+                finding_repo.update_status(rid, FindingStatus.VERIFIED.value)
+        finding_repo.update_status(finding_id, FindingStatus.VERIFIED.value)
+    else:
+        fix_repo.set_status(fix.id, FixStatus.FAILED_VERIFICATION.value)
+        finding_repo.update_status(finding_id, FindingStatus.EXPLAINED.value)
+
+    ver_out = _ver_data_to_out(ver_data)
+    ver_repo.create(
+        VerificationRecord(
+            id=str(uuid.uuid4()),
+            finding_id=finding_id,
+            fix_id=fix.id,
+            verdict=ver_out.verdict.value,
+            resolved_json=json.dumps(ver_data.resolved_ids),
+            still_open_json=json.dumps(ver_data.still_open_ids),
+            new_findings_json=json.dumps([n.model_dump() for n in ver_out.new_findings]),
+            patch_checks_json=ver_out.patch_checks.model_dump_json(),
+            sha_before=ver_out.code_sha256_before,
+            sha_after=ver_out.code_sha256_after,
+            analyzers_json=json.dumps([a.model_dump() for a in ver_out.analyzers]),
+            created_at=now,
+        )
+    )
+
+    updated_findings = finding_repo.list_for_scan(user_id, scan.id)
+    scan_repo.update_summary(scan.id, compute_summary(updated_findings).model_dump_json())
+    return ver_out
+
+
+async def approve_all_fixes(
+    user_id: str,
+    scan_id: str,
+    scan_repo: ScanRepository,
+    finding_repo: FindingRepository,
+    fix_repo: FixRepository,
+    ver_repo: VerificationRepository,
+) -> ApproveAllResponse:
+    """Apply all proposed non-info fixes sequentially with verification."""
+    scan = scan_repo.get(user_id, scan_id)
+    if scan is None:
+        raise AppError("NOT_FOUND", "Scan not found", 404)
+
+    findings = finding_repo.list_for_scan(user_id, scan_id)
+    results: list[VerificationOut] = []
+    resolved_count = 0
+    failed_count = 0
+
+    for f in findings:
+        if f.severity == Severity.INFO.value:
+            continue
+        latest_f = finding_repo.get(user_id, f.id)
+        if latest_f is None or latest_f.status != FindingStatus.FIX_PROPOSED.value:
+            continue
+        ver = await approve_and_verify_finding(
+            user_id=user_id,
+            finding_id=f.id,
+            custom_diff=None,
+            scan_repo=scan_repo,
+            finding_repo=finding_repo,
+            fix_repo=fix_repo,
+            ver_repo=ver_repo,
+        )
+        results.append(ver)
+        if ver.verdict == Verdict.RESOLVED:
+            resolved_count += 1
+        else:
+            failed_count += 1
+
+    return ApproveAllResponse(
+        applied_count=len(results),
+        resolved_count=resolved_count,
+        failed_count=failed_count,
+        results=results,
+    )
+
+
+async def regenerate_explanation(
+    user_id: str,
+    finding_id: str,
+    scan_repo: ScanRepository,
+    finding_repo: FindingRepository,
+) -> tuple[ExplanationOut, ImpactOut]:
+    """Re-run explanation service for one finding."""
+    finding = finding_repo.get(user_id, finding_id)
+    if finding is None:
+        raise AppError("NOT_FOUND", "Finding not found", 404)
+    scan = scan_repo.get(user_id, finding.scan_id)
+    if scan is None:
+        raise AppError("NOT_FOUND", "Scan not found", 404)
+    norm = record_to_normalised(finding)
+    exp, imp = await ExplainService().explain_one(norm, scan.code_text, use_ai=True)
+    exp_dict = {
+        "what": exp.what,
+        "why_it_matters": exp.why_it_matters,
+        "how_exploited": exp.how_exploited,
+        "how_to_fix": exp.how_to_fix,
+        "source": exp.source.value,
+    }
+    imp_dict = {
+        "who_is_affected": imp.who_is_affected,
+        "level": imp.level,
+        "story": imp.story,
+    }
+    finding_repo.save_explanation_and_impact(finding_id, json.dumps(exp_dict), json.dumps(imp_dict))
+    return ExplanationOut.model_validate(exp_dict), ImpactOut.model_validate(imp_dict)
+
+
+async def regenerate_fix_proposal(
+    user_id: str,
+    finding_id: str,
+    scan_repo: ScanRepository,
+    finding_repo: FindingRepository,
+    fix_repo: FixRepository,
+) -> FixOut:
+    """Regenerate fix proposal for one finding."""
+    finding = finding_repo.get(user_id, finding_id)
+    if finding is None:
+        raise AppError("NOT_FOUND", "Finding not found", 404)
+    scan = scan_repo.get(user_id, finding.scan_id)
+    if scan is None:
+        raise AppError("NOT_FOUND", "Scan not found", 404)
+
+    norm = record_to_normalised(finding)
+    proposal = await RemediateService().propose_fix(
+        norm, scan.patched_code_text, use_ai=True, prefer_ai=True
+    )
+    if proposal is None:
+        raise AppError("NO_FIX", "No automated fix available; apply manual guidance", 409)
+
+    fix_rec = fix_repo.create(
+        FixRecord(
+            id=str(uuid.uuid4()),
+            finding_id=finding_id,
+            diff=proposal.diff,
+            reasoning_json=json.dumps(proposal.reasoning),
+            source=proposal.source,
+            status=FixStatus.PROPOSED.value,
+            checks_json=json.dumps(proposal.checks),
+            created_at=datetime.now(UTC),
+        )
+    )
+    if finding.status in {FindingStatus.EXPLAINED.value, FindingStatus.STILL_OPEN.value}:
+        finding_repo.update_status(finding_id, FindingStatus.FIX_PROPOSED.value)
+
+    return FixOut(
+        id=fix_rec.id,
+        diff=fix_rec.diff,
+        reasoning=proposal.reasoning,
+        source=Source(fix_rec.source),
+        status=FixStatus(fix_rec.status),
+    )

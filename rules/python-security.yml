@@ -1,0 +1,46 @@
+rules:
+  - id: tp-hardcoded-secret
+    languages: [python]
+    severity: ERROR
+    message: Hard-coded secret, API key or password assigned to a variable
+    metadata: {cwe: "CWE-798", owasp: "A07:2021-Identification and Authentication Failures", confidence: HIGH}
+    patterns:
+      - pattern: $NAME = "$VALUE"
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^.*(api[_-]?key|secret|token|passwd|password|pwd|private[_-]?key|access[_-]?key).*$
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: ^.{8,}$
+
+  - id: tp-flask-template-string-concat
+    languages: [python]
+    severity: ERROR
+    message: render_template_string called with a dynamically built string (template injection / XSS)
+    metadata: {cwe: "CWE-79", owasp: "A03:2021-Injection", confidence: HIGH}
+    pattern-either:
+      - pattern: flask.render_template_string($X + ..., ...)
+      - pattern: flask.render_template_string(f"...", ...)
+      - pattern: render_template_string($X + ..., ...)
+      - pattern: render_template_string($X % ..., ...)
+      - pattern: render_template_string($X.format(...), ...)
+
+  - id: tp-path-traversal-open
+    languages: [python]
+    severity: ERROR
+    message: File path built from user input without normalisation (path traversal)
+    metadata: {cwe: "CWE-22", owasp: "A01:2021-Broken Access Control", confidence: MEDIUM}
+    mode: taint
+    pattern-sources:
+      - pattern: flask.request.args.get(...)
+      - pattern: flask.request.form.get(...)
+      - pattern: request.args.get(...)
+      - pattern: request.form.get(...)
+      - pattern: request.values.get(...)
+    pattern-sanitizers:
+      - pattern: os.path.basename(...)
+      - pattern: werkzeug.utils.secure_filename(...)
+      - pattern: $P.resolve()
+    pattern-sinks:
+      - pattern: open(...)
+      - pattern: os.path.join(...)

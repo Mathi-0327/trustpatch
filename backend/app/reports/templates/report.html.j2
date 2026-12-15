@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>TrustPatch Security Audit Report — {{ scan.filename }}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #141413;
+      background: #f7f7f5;
+      margin: 0;
+      padding: 36px 24px;
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #e2e2dd;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
+    }
+    .cover {
+      background: #141413;
+      color: #fafaf9;
+      padding: 28px 36px;
+      border-top: 4px solid #047857;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
+    .tagline { font-size: 13px; color: #a1a1aa; margin-top: 6px; }
+    .cover-meta { text-align: right; font-size: 12px; color: #d4d4d8; line-height: 1.7; }
+    .pill-status {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      margin-top: 10px;
+    }
+    .pill-pass { background: #10b981; color: #09090b; }
+    .pill-warn { background: #dc2626; color: #ffffff; }
+    .body-wrap { padding: 32px 36px 40px; }
+    .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+    h2 {
+      font-size: 16px;
+      font-weight: 700;
+      margin: 32px 0 14px;
+      color: #141413;
+      border-left: 4px solid #047857;
+      padding-left: 12px;
+    }
+    h2:first-child { margin-top: 0; }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px 20px;
+      background: #f7f7f5;
+      border: 1px solid #e2e2dd;
+      padding: 18px 20px;
+      border-radius: 10px;
+      font-size: 12.5px;
+    }
+    .meta-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; color: #5c5c58; font-weight: 600; display: block; }
+    .cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card {
+      border: 1px solid #e2e2dd;
+      border-top: 3px solid #18181b;
+      border-radius: 10px;
+      padding: 14px 16px;
+      background: #ffffff;
+    }
+    .card-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; color: #5c5c58; font-weight: 600; }
+    .card-val { font-size: 22px; font-weight: 800; margin-top: 4px; }
+    .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: uppercase; }
+    .sev-critical { background: #fee2e2; color: #991b1b; }
+    .sev-high { background: #ffedd5; color: #9a3412; }
+    .sev-medium { background: #fef9c3; color: #854d0e; }
+    .sev-low { background: #f4f4f5; color: #3f3f46; }
+    .sev-info { background: #f4f4f5; color: #52525b; }
+    .status-verified { background: #dcfce7; color: #065f46; border: 1px solid #a7f3d0; }
+    .status-open { background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 10px; }
+    th, td { border-bottom: 1px solid #e2e2dd; padding: 10px 12px; text-align: left; vertical-align: top; }
+    th { background: #141413; color: #fafaf9; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+    tbody tr:nth-child(even) { background: #fafaf9; }
+    .dossier {
+      border: 1px solid #e2e2dd;
+      border-radius: 10px;
+      margin-bottom: 20px;
+      overflow: hidden;
+      page-break-inside: avoid;
+      background: #ffffff;
+    }
+    .dossier-head {
+      background: #f7f7f5;
+      border-bottom: 1px solid #e2e2dd;
+      padding: 14px 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .dossier-body { padding: 18px 20px; }
+    .sub-block { margin-bottom: 14px; }
+    .sub-block:last-child { margin-bottom: 0; }
+    .sub-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #5c5c58;
+      margin-bottom: 4px;
+    }
+    .sub-text { font-size: 13.5px; color: #141413; margin: 0; }
+    pre {
+      background: #141413;
+      color: #f4f4f5;
+      padding: 12px 14px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 6px 0 0;
+    }
+    .impact-box {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .verify-box {
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      margin-top: 12px;
+    }
+    .verify-pass { background: #ecfdf5; border: 1px solid #047857; color: #064e3b; }
+    .verify-fail { background: #fef2f2; border: 1px solid #dc2626; color: #7f1d1d; }
+    .reasoning-list { margin: 8px 0 0; padding-left: 20px; font-size: 13px; color: #3f3f46; }
+    .limitations {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 10px;
+      padding: 16px 18px;
+      font-size: 13px;
+      color: #78350f;
+      margin-top: 28px;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .container { border: none; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="cover">
+      <div>
+        <h1 class="brand">TrustPatch Security Audit Report</h1>
+        <div class="tagline">Deterministic Static Analysis · Plain-Language Remediation · Cryptographic Re-Scan Proof</div>
+        <div>
+          {% if scan.summary.open == 0 %}
+            <span class="pill-status pill-pass">ALL ISSUES RESOLVED</span>
+          {% else %}
+            <span class="pill-status pill-warn">{{ scan.summary.open }} ISSUE(S) OPEN</span>
+          {% endif %}
+        </div>
+      </div>
+      <div class="cover-meta">
+        <div><strong>File:</strong> <span class="mono">{{ scan.filename }}</span></div>
+        <div><strong>Language:</strong> {{ scan.language }}</div>
+        <div><strong>Generated:</strong> {{ generated_at }}</div>
+        <div><strong>TrustPatch:</strong> v{{ app_version }}</div>
+      </div>
+    </div>
+
+    <div class="body-wrap">
+      <h2>1. Scan Metadata &amp; Cryptographic Integrity</h2>
+      <div class="meta-grid">
+        <div><span class="meta-label">Target File</span><span class="mono">{{ scan.filename }} ({{ scan.language }})</span></div>
+        <div><span class="meta-label">Scan Identifier</span><span class="mono">{{ scan.id }}</span></div>
+        <div><span class="meta-label">Original Code SHA-256</span><span class="mono">{{ scan.code_sha256 }}</span></div>
+        <div><span class="meta-label">Patched Code SHA-256</span><span class="mono">{{ scan.patched_sha256 or scan.code_sha256 }}</span></div>
+        <div>
+          <span class="meta-label">Analyzers Executed</span>
+          {% for a in scan.analyzers %}
+            {{ a.name }} ({{ a.version }}){% if not loop.last %}, {% endif %}
+          {% endfor %}
+        </div>
+        <div><span class="meta-label">AI Advisory Mode</span>{{ llm_provider }} (explanations only; rules detect)</div>
+      </div>
+
+      <h2>2. Executive Summary &amp; Remediation Posture</h2>
+      <div class="cards">
+        <div class="card">
+          <div class="card-label">Total Findings</div>
+          <div class="card-val">{{ scan.summary.total }}</div>
+        </div>
+        <div class="card" style="border-top-color:#dc2626;">
+          <div class="card-label">Syntax Errors</div>
+          <div class="card-val" style="color:#dc2626;">{{ syntax_error_count }}</div>
+        </div>
+        <div class="card" style="border-top-color:#ea580c;">
+          <div class="card-label">Security Risks</div>
+          <div class="card-val" style="color:#ea580c;">{{ security_count }}</div>
+        </div>
+        <div class="card" style="border-top-color:#047857;">
+          <div class="card-label">Resolved</div>
+          <div class="card-val" style="color:#047857;">{{ scan.summary.resolved }} ({{ resolution_pct }}%)</div>
+        </div>
+        <div class="card" style="border-top-color:#ca8a04;">
+          <div class="card-label">Remaining Open</div>
+          <div class="card-val" style="color:#ca8a04;">{{ scan.summary.open }}</div>
+        </div>
+      </div>
+
+      <svg width="100%" height="190" viewBox="0 0 640 190" role="img" aria-label="Before and after severity chart">
+        <rect x="0" y="0" width="640" height="190" fill="#f7f7f5" stroke="#e2e2dd" rx="10" />
+        {% for bar in chart_bars %}
+          <text x="18" y="{{ bar.y + 15 }}" font-size="11.5" fill="#141413" font-weight="700">{{ bar.label }}</text>
+          <rect x="110" y="{{ bar.y }}" width="{{ bar.before_w }}" height="11" fill="#dc2626" rx="3" />
+          <text x="{{ 118 + bar.before_w }}" y="{{ bar.y + 10 }}" font-size="11" fill="#5c5c58">Before: {{ bar.before_count }}</text>
+          <rect x="110" y="{{ bar.y + 14 }}" width="{{ bar.after_w }}" height="11" fill="#047857" rx="3" />
+          <text x="{{ 118 + bar.after_w }}" y="{{ bar.y + 24 }}" font-size="11" fill="#047857">After (Open): {{ bar.after_count }}</text>
+        {% endfor %}
+      </svg>
+
+      <h2>3. Findings Summary Matrix ({{ findings|length }})</h2>
+      {% if not findings %}
+        <p style="font-size:13.5px; color:#5c5c58;">No findings or syntax errors were detected for this file.</p>
+      {% else %}
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Line</th>
+              <th>Severity</th>
+              <th>Rule / CWE</th>
+              <th>Issue Description</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for f in findings %}
+              <tr>
+                <td>{{ loop.index }}</td>
+                <td class="mono">{{ f.line }}</td>
+                <td><span class="badge sev-{{ f.severity.value }}">{{ f.severity.value }}</span></td>
+                <td class="mono">{{ f.rule_id }} / {{ f.cwe }}</td>
+                <td>{{ f.title }}</td>
+                <td>
+                  <span class="badge {% if f.status.value == 'verified' %}status-verified{% else %}status-open{% endif %}">
+                    {{ f.status.value.replace('_', ' ') }}
+                  </span>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% endif %}
+
+      <h2>4. Detailed Findings, Explanations, Patches &amp; Verification</h2>
+      {% for f in findings %}
+        <div class="dossier">
+          <div class="dossier-head">
+            <div>
+              <span class="badge sev-{{ f.severity.value }}">{{ f.severity.value }}</span>
+              <strong style="margin-left:8px; font-size:15px;">#{{ loop.index }} · {{ f.title }}</strong>
+              <div style="font-size:12px; color:#5c5c58; margin-top:4px;">
+                Line {{ f.line }} · Rule <span class="mono">{{ f.rule_id }}</span> · {{ f.cwe }} · {{ f.owasp }} · Tool: <span class="mono">{{ f.source_tool }}</span>
+              </div>
+            </div>
+            <div>
+              <span class="badge {% if f.status.value == 'verified' %}status-verified{% else %}status-open{% endif %}">
+                {{ f.status.value.replace('_', ' ') }}
+              </span>
+            </div>
+          </div>
+
+          <div class="dossier-body">
+            {% if f.snippet %}
+              <div class="sub-block">
+                <div class="sub-label">Flagged Code Snippet</div>
+                <pre class="mono">{{ f.snippet }}</pre>
+              </div>
+            {% endif %}
+
+            {% if f.explanation %}
+              <div class="sub-block">
+                <div class="sub-label">What Is Wrong ({{ f.explanation.source.value }})</div>
+                <p class="sub-text">{{ f.explanation.what }}</p>
+              </div>
+              <div class="sub-block">
+                <div class="sub-label">Why It Matters</div>
+                <p class="sub-text">{{ f.explanation.why_it_matters }}</p>
+              </div>
+              <div class="sub-block">
+                <div class="sub-label">How an Attacker Could Abuse It</div>
+                <p class="sub-text">{{ f.explanation.how_exploited }}</p>
+              </div>
+              <div class="sub-block">
+                <div class="sub-label">Recommended Remediation</div>
+                <p class="sub-text">{{ f.explanation.how_to_fix }}</p>
+              </div>
+            {% endif %}
+
+            {% if f.impact %}
+              <div class="impact-box">
+                <div class="sub-label" style="color:#92400e;">
+                  Human &amp; Business Impact ({{ f.impact.level|upper }}{% if f.impact.who_is_affected %} · Affects: {{ f.impact.who_is_affected|join(', ') }}{% endif %})
+                </div>
+                <p class="sub-text">{{ f.impact.story }}</p>
+              </div>
+            {% endif %}
+
+            {% if f.fix %}
+              <div class="sub-block">
+                <div class="sub-label">Proposed / Applied Patch ({{ f.fix.source.value }} · {{ f.fix.status.value }})</div>
+                <pre class="mono">{{ f.fix.diff }}</pre>
+                {% if f.fix.reasoning %}
+                  <ul class="reasoning-list">
+                    {% for bullet in f.fix.reasoning %}
+                      <li>{{ bullet }}</li>
+                    {% endfor %}
+                  </ul>
+                {% endif %}
+              </div>
+            {% endif %}
+
+            {% if f.verification %}
+              <div class="verify-box {% if f.verification.verdict.value == 'resolved' %}verify-pass{% else %}verify-fail{% endif %}">
+                <strong>Verification Proof: {{ f.verification.verdict.value.upper() }}</strong><br />
+                Applies cleanly: {{ f.verification.patch_checks.applies_cleanly }} ·
+                Parses: {{ f.verification.patch_checks.parses }} ·
+                Changed lines: {{ (f.verification.patch_checks.changed_line_ratio * 100)|round(1) }}%<br />
+                SHA-256: <span class="mono">{{ f.verification.code_sha256_before[:16] }}...</span> →
+                <span class="mono">{{ f.verification.code_sha256_after[:16] }}...</span>
+              </div>
+            {% endif %}
+          </div>
+        </div>
+      {% endfor %}
+
+      {% if patched_code and patched_code != original_code %}
+        <h2>5. Corrected Code Appendix ({{ scan.filename }})</h2>
+        <pre class="mono">{{ patched_code }}</pre>
+      {% endif %}
+
+      <div class="limitations">
+        <strong>Scope &amp; Limitations:</strong>
+        Static analysis detects syntax, pattern, and rule-based errors without executing code. It can
+        miss runtime or business-logic flaws and may produce false positives. TrustPatch does not
+        replace a full penetration test or compiler test suite. AI explanations and fix suggestions
+        are advisory only; detection and verification are deterministic and rule-based.
+      </div>
+    </div>
+  </div>
+</body>
+</html>

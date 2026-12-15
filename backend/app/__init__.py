@@ -1,0 +1,1 @@
+"""TrustPatch backend application package."""

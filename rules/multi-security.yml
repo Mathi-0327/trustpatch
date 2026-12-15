@@ -1,0 +1,52 @@
+rules:
+  - id: tp-js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Dynamic code evaluation via eval() or new Function()
+    metadata: {cwe: "CWE-95", owasp: "A03:2021-Injection", confidence: HIGH}
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+
+  - id: tp-js-cmdi
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Command execution via child_process.exec()
+    metadata: {cwe: "CWE-78", owasp: "A03:2021-Injection", confidence: HIGH}
+    pattern-either:
+      - pattern: $CP.exec(...)
+      - pattern: $CP.execSync(...)
+
+  - id: tp-js-xss-innerhtml
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Direct assignment to innerHTML risks Cross-Site Scripting (XSS)
+    metadata: {cwe: "CWE-79", owasp: "A03:2021-Injection", confidence: HIGH}
+    pattern: $EL.innerHTML = $VAL
+
+  - id: tp-js-weak-hash
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Weak cryptographic hash MD5 or SHA-1
+    metadata: {cwe: "CWE-327", owasp: "A02:2021-Cryptographic Failures", confidence: HIGH}
+    pattern-either:
+      - pattern: $CRYPTO.createHash("md5")
+      - pattern: $CRYPTO.createHash("sha1")
+
+  - id: tp-go-tls-insecure
+    languages: [go]
+    severity: ERROR
+    message: TLS verification disabled via InsecureSkipVerify
+    metadata: {cwe: "CWE-295", owasp: "A02:2021-Cryptographic Failures", confidence: HIGH}
+    pattern: "InsecureSkipVerify: true"
+
+  - id: tp-c-unsafe-gets-strcpy
+    languages: [c, cpp]
+    severity: ERROR
+    message: Unbounded buffer copy or input (gets/strcpy/strcat/sprintf)
+    metadata: {cwe: "CWE-120", owasp: "A03:2021-Injection", confidence: HIGH}
+    pattern-either:
+      - pattern: gets(...)
+      - pattern: strcpy(...)
+      - pattern: strcat(...)
+      - pattern: sprintf(...)

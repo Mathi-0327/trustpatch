@@ -1,0 +1,74 @@
+"""Application configuration via pydantic-settings."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_DEFAULT_DEV_VAL = "change-me-generate-with-openssl-rand-hex-32"
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    """Typed runtime configuration loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(_PROJECT_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_env: Literal["development", "test", "production"] = "development"
+    app_version: str = "1.0.0"
+    secret_key: str = _DEFAULT_DEV_VAL
+    database_url: str = "sqlite:///./trustpatch.db"
+    allowed_origins: str = "http://localhost:5173"
+    max_code_bytes: int = 200_000
+    max_request_bytes: int = 262_144
+    rate_limit_scans_per_min: int = 20
+    analyzer_timeout_seconds: int = 30
+    retention_days: int = 0
+    demo_retention_days: int = 7
+    access_token_expire_minutes: int = 60
+    cookie_samesite: Literal["strict", "lax", "none"] = "lax"
+
+    llm_provider: Literal["none", "anthropic", "openai", "gemini"] = "none"
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_timeout_seconds: int = 30
+
+    rules_dir: Path = Field(default=_PROJECT_ROOT / "rules")
+    samples_dir: Path = Field(default=_PROJECT_ROOT / "samples")
+    artifacts_dir: Path = Field(default=_PROJECT_ROOT / "data" / "artifacts")
+    enable_semgrep: bool = True
+
+    @field_validator("secret_key")
+    @classmethod
+    def validate_secret_key(cls, value: str) -> str:
+        """Ensure secret key is non-empty."""
+        if not value or len(value) < 16:
+            raise ValueError("SECRET_KEY must be at least 16 characters")
+        return value
+
+    def assert_production_safe(self) -> None:
+        """Refuse to start in production with default or weak SECRET_KEY (doc 07 T12)."""
+        if self.app_env == "production":
+            if self.secret_key == _DEFAULT_DEV_VAL or len(self.secret_key) < 32:
+                raise RuntimeError(
+                    "Refusing to start in production with default or short SECRET_KEY"
+                )
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Parse comma-separated CORS origins."""
+        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached settings instance."""
+    settings = Settings()
+    settings.assert_production_safe()
+    return settings
