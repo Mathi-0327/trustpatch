@@ -18,9 +18,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY backend/requirements.txt /app/requirements.txt
+COPY backend/requirements-prod.txt /app/requirements-prod.txt
 COPY backend/requirements-linux.txt /app/requirements-linux.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt -r /app/requirements-linux.txt
+RUN pip install --no-cache-dir -r /app/requirements-prod.txt -r /app/requirements-linux.txt
 
 COPY backend/app /app/app
 COPY backend/pyproject.toml /app/pyproject.toml
