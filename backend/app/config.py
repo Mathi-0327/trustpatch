@@ -1,5 +1,6 @@
 """Application configuration via pydantic-settings."""
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -61,7 +62,9 @@ class Settings(BaseSettings):
     artifacts_dir: Path = Field(
         default_factory=lambda: _resolve_project_subdir("data") / "artifacts"
     )
-    enable_semgrep: bool = True
+    enable_semgrep: bool = Field(
+        default_factory=lambda: os.environ.get("RENDER", "").lower() != "true"
+    )
 
     @field_validator("secret_key")
     @classmethod

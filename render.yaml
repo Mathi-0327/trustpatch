@@ -21,5 +21,7 @@ services:
         value: "7"
       - key: COOKIE_SAMESITE
         value: lax
+      - key: ENABLE_SEMGREP
+        value: "false"
       - key: LLM_PROVIDER
         value: none
