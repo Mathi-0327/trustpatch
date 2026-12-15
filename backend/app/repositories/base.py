@@ -203,6 +203,9 @@ class FindingRepository(ABC):
     def update_status(self, finding_id: str, status: str) -> None: ...
 
     @abstractmethod
+    def bulk_update_status(self, finding_ids: list[str], status: str) -> None: ...
+
+    @abstractmethod
     def save_explanation_and_impact(
         self,
         finding_id: str,
@@ -218,12 +221,26 @@ class FixRepository(ABC):
     def create(self, fix: FixRecord) -> FixRecord: ...
 
     @abstractmethod
+    def bulk_create(self, fixes: list[FixRecord]) -> None: ...
+
+    @abstractmethod
     def get_latest_for_finding(self, finding_id: str) -> FixRecord | None: ...
+
+    @abstractmethod
+    def list_latest_for_scan(self, scan_id: str) -> dict[str, FixRecord]: ...
 
     @abstractmethod
     def set_status(
         self,
         fix_id: str,
+        status: str,
+        approved_at: datetime | None = None,
+    ) -> None: ...
+
+    @abstractmethod
+    def bulk_set_status(
+        self,
+        fix_ids: list[str],
         status: str,
         approved_at: datetime | None = None,
     ) -> None: ...
@@ -236,7 +253,13 @@ class VerificationRepository(ABC):
     def create(self, ver: VerificationRecord) -> VerificationRecord: ...
 
     @abstractmethod
+    def bulk_create(self, verifications: list[VerificationRecord]) -> None: ...
+
+    @abstractmethod
     def latest_for_finding(self, finding_id: str) -> VerificationRecord | None: ...
+
+    @abstractmethod
+    def list_latest_for_scan(self, scan_id: str) -> dict[str, VerificationRecord]: ...
 
 
 class ReportRepository(ABC):

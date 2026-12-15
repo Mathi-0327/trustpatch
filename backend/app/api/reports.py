@@ -34,11 +34,12 @@ def _build_report_bytes(
 ) -> tuple[Path, str]:
     rows = repos.findings.list_for_scan(user_id, scan.id)
     rows.sort(key=lambda r: (-SEVERITY_RANK.get(Severity(r.severity), 1), r.line))
-    findings_out: list[FindingOut] = []
-    for rec in rows:
-        fix = repos.fixes.get_latest_for_finding(rec.id)
-        ver = repos.verifications.latest_for_finding(rec.id)
-        findings_out.append(finding_record_to_out(rec, fix, ver))
+    latest_fixes = repos.fixes.list_latest_for_scan(scan.id)
+    latest_vers = repos.verifications.list_latest_for_scan(scan.id)
+    findings_out: list[FindingOut] = [
+        finding_record_to_out(rec, latest_fixes.get(rec.id), latest_vers.get(rec.id))
+        for rec in rows
+    ]
 
     scan_out = scan_record_to_out(scan, len(findings_out))
     return write_report_artifact(

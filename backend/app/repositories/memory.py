@@ -176,6 +176,11 @@ class InMemoryFindingRepository(FindingRepository):
         if finding_id in self.store.findings:
             self.store.findings[finding_id].status = status
 
+    def bulk_update_status(self, finding_ids: list[str], status: str) -> None:
+        for finding_id in finding_ids:
+            if finding_id in self.store.findings:
+                self.store.findings[finding_id].status = status
+
     def save_explanation_and_impact(
         self,
         finding_id: str,
@@ -197,11 +202,25 @@ class InMemoryFixRepository(FixRepository):
         self.store.fixes[fix.id] = fix
         return fix
 
+    def bulk_create(self, fixes: list[FixRecord]) -> None:
+        for fix in fixes:
+            self.store.fixes[fix.id] = fix
+
     def get_latest_for_finding(self, finding_id: str) -> FixRecord | None:
         matches = [f for f in self.store.fixes.values() if f.finding_id == finding_id]
         if not matches:
             return None
         return max(matches, key=lambda f: f.created_at)
+
+    def list_latest_for_scan(self, scan_id: str) -> dict[str, FixRecord]:
+        finding_ids = {f.id for f in self.store.findings.values() if f.scan_id == scan_id}
+        latest: dict[str, FixRecord] = {}
+        for fix in self.store.fixes.values():
+            if fix.finding_id in finding_ids:
+                prev = latest.get(fix.finding_id)
+                if prev is None or fix.created_at > prev.created_at:
+                    latest[fix.finding_id] = fix
+        return latest
 
     def set_status(
         self,
@@ -214,6 +233,15 @@ class InMemoryFixRepository(FixRepository):
             if approved_at is not None:
                 self.store.fixes[fix_id].approved_at = approved_at
 
+    def bulk_set_status(
+        self,
+        fix_ids: list[str],
+        status: str,
+        approved_at: datetime | None = None,
+    ) -> None:
+        for fix_id in fix_ids:
+            self.set_status(fix_id, status, approved_at=approved_at)
+
 
 class InMemoryVerificationRepository(VerificationRepository):
     """In-memory VerificationRepository."""
@@ -225,11 +253,25 @@ class InMemoryVerificationRepository(VerificationRepository):
         self.store.verifications[ver.id] = ver
         return ver
 
+    def bulk_create(self, verifications: list[VerificationRecord]) -> None:
+        for ver in verifications:
+            self.store.verifications[ver.id] = ver
+
     def latest_for_finding(self, finding_id: str) -> VerificationRecord | None:
         matches = [v for v in self.store.verifications.values() if v.finding_id == finding_id]
         if not matches:
             return None
         return max(matches, key=lambda v: v.created_at)
+
+    def list_latest_for_scan(self, scan_id: str) -> dict[str, VerificationRecord]:
+        finding_ids = {f.id for f in self.store.findings.values() if f.scan_id == scan_id}
+        latest: dict[str, VerificationRecord] = {}
+        for ver in self.store.verifications.values():
+            if ver.finding_id in finding_ids:
+                prev = latest.get(ver.finding_id)
+                if prev is None or ver.created_at > prev.created_at:
+                    latest[ver.finding_id] = ver
+        return latest
 
 
 class InMemoryReportRepository(ReportRepository):

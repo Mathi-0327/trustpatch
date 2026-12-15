@@ -33,12 +33,12 @@ async def list_findings(
         raise AppError("NOT_FOUND", "Scan not found", 404)
     rows = repos.findings.list_for_scan(current_user.id, scan_id, severity=severity, status=status)
     rows.sort(key=lambda r: (-SEVERITY_RANK.get(Severity(r.severity), 1), r.line))
-    out: list[FindingOut] = []
-    for rec in rows:
-        fix = repos.fixes.get_latest_for_finding(rec.id)
-        ver = repos.verifications.latest_for_finding(rec.id)
-        out.append(finding_record_to_out(rec, fix, ver))
-    return out
+    latest_fixes = repos.fixes.list_latest_for_scan(scan_id)
+    latest_vers = repos.verifications.list_latest_for_scan(scan_id)
+    return [
+        finding_record_to_out(rec, latest_fixes.get(rec.id), latest_vers.get(rec.id))
+        for rec in rows
+    ]
 
 
 @router.get("/findings/{finding_id}", response_model=FindingOut)

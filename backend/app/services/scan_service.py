@@ -312,8 +312,8 @@ async def execute_scan_job(
 
         if finding_records:
             finding_repo.bulk_create(finding_records)
-        for fix_rec in fix_records:
-            fix_repo.create(fix_rec)
+        if fix_records:
+            fix_repo.bulk_create(fix_records)
 
         summary = compute_summary(finding_records)
         analyzers_payload = [
@@ -571,6 +571,34 @@ async def approve_and_verify_finding(
     return ver_out
 
 
+def _locate_line_in_working_code(
+    orig_lines: list[str],
+    working_lines: list[str],
+    orig_line: int,
+    snippet: str,
+) -> int | None:
+    """Locate the current 1-based line number of an original finding in modified working_code."""
+    target = ""
+    if 1 <= orig_line <= len(orig_lines):
+        target = orig_lines[orig_line - 1]
+    elif snippet:
+        target = snippet.splitlines()[0].rstrip("\r\n")
+    if not target:
+        return None
+
+    exact_matches = [idx + 1 for idx, ln in enumerate(working_lines) if ln == target]
+    if exact_matches:
+        return min(exact_matches, key=lambda ln: abs(ln - orig_line))
+
+    stripped = target.strip()
+    if not stripped:
+        return None
+    stripped_matches = [idx + 1 for idx, ln in enumerate(working_lines) if ln.strip() == stripped]
+    if stripped_matches:
+        return min(stripped_matches, key=lambda ln: abs(ln - orig_line))
+    return None
+
+
 async def approve_all_fixes(
     user_id: str,
     scan_id: str,
@@ -593,16 +621,21 @@ async def approve_all_fixes(
     if not eligible:
         return ApproveAllResponse(applied_count=0, resolved_count=0, failed_count=0, results=[])
 
-    # Apply bottom-to-top so earlier line numbers stay aligned across multiple patches
+    latest_fixes = fix_repo.list_latest_for_scan(scan_id)
+    orig_lines = scan.code_text.splitlines()
+
+    # Apply bottom-to-top so earlier line numbers stay aligned; relocate shifted diffs cleanly
     eligible_sorted = sorted(eligible, key=lambda x: x.line, reverse=True)
     working_code = scan.patched_code_text
     sha_before = sha256_text(working_code)
 
     applied_items: list[tuple[FindingRecord, FixRecord, PatchCheckResult]] = []
     rejected_items: list[tuple[FindingRecord, FixRecord, PatchCheckResult]] = []
+    patched_orig_lines: set[int] = set()
+    orig_line_to_working: dict[int, int] = {}
 
     for f in eligible_sorted:
-        fix = fix_repo.get_latest_for_finding(f.id)
+        fix = latest_fixes.get(f.id)
         if fix is None:
             continue
         is_syntax_fix = f.rule_id.startswith("ERR-")
@@ -620,9 +653,64 @@ async def approve_all_fixes(
         )
         if applicable and next_code is not None:
             working_code = next_code
+            patched_orig_lines.update(range(f.line, f.end_line + 1))
+            orig_line_to_working[f.line] = f.line
             applied_items.append((f, fix, checks))
-        else:
-            rejected_items.append((f, fix, checks))
+            continue
+
+        # Relocate or check co-located line already fixed by another finding on the same line
+        working_lines = working_code.splitlines()
+        colocated = any(ln in patched_orig_lines for ln in range(f.line, f.end_line + 1))
+        relocated_line = (
+            orig_line_to_working.get(f.line)
+            if colocated
+            else _locate_line_in_working_code(orig_lines, working_lines, f.line, f.snippet)
+        )
+        if relocated_line is not None:
+            relocated_norm = record_to_normalised(f)
+            relocated_norm.line = relocated_line
+            relocated_norm.end_line = relocated_line + max(0, f.end_line - f.line)
+            tpl = propose_template_fix(relocated_norm, working_code)
+            if tpl is not None:
+                rel_checks, rel_next = check_patch_safety(
+                    original_code=working_code,
+                    diff_text=tpl.diff,
+                    target_line=relocated_line,
+                    target_end_line=relocated_norm.end_line,
+                    strict_ai_checks=False,
+                    language=scan.language,
+                    allow_partial_syntax=is_syntax_fix,
+                )
+                rel_ok = (
+                    rel_checks.partial_syntax_applicable()
+                    if is_syntax_fix
+                    else rel_checks.verification_applicable
+                )
+                if rel_ok and rel_next is not None:
+                    working_code = rel_next
+                    patched_orig_lines.update(range(f.line, f.end_line + 1))
+                    orig_line_to_working[f.line] = relocated_line
+                    applied_items.append((f, fix, rel_checks))
+                    continue
+            elif colocated:
+                # Co-located patch already remediated this line; single rescan verifies outcome
+                applied_items.append(
+                    (
+                        f,
+                        fix,
+                        PatchCheckResult(
+                            applies_cleanly=True,
+                            parses=True,
+                            changed_line_ratio=0.0,
+                            within_target_range=True,
+                            imports_allowed=True,
+                            no_banned_constructs=True,
+                        ),
+                    )
+                )
+                continue
+
+        rejected_items.append((f, fix, checks))
 
     if applied_items:
         rescan_ctx = await build_detection_pipeline().run(
@@ -657,7 +745,7 @@ async def approve_all_fixes(
                 if not nf.rule_id.startswith("ERR-") or nf.line in syntax_lines
             ]
 
-        # If combined patches cleanly avoided introducing new issues, persist in one pass
+        # If combined patches cleanly avoided introducing new issues, persist in bulk
         if not new_issues:
             now = datetime.now(UTC)
             sha_after = sha256_text(working_code)
@@ -673,6 +761,7 @@ async def approve_all_fixes(
                 )
                 for a in rescan_ctx.analyzers
             ]
+            analyzers_dump = json.dumps([a.model_dump() for a in analyzers_out])
             resolved_ids_all = [
                 f.id
                 for f in all_findings
@@ -683,29 +772,38 @@ async def approve_all_fixes(
                 for f in all_findings
                 if f.severity != Severity.INFO.value and f.fingerprint in new_scan_fps
             ]
+            resolved_json = json.dumps(resolved_ids_all)
+            still_open_json = json.dumps(still_open_ids_all)
 
-            for f in all_findings:
+            verified_finding_ids = [
+                f.id
+                for f in all_findings
                 if (
                     f.severity != Severity.INFO.value
                     and f.fingerprint not in new_scan_fps
                     and f.status != FindingStatus.FALSE_POSITIVE.value
-                ):
-                    finding_repo.update_status(f.id, FindingStatus.VERIFIED.value)
+                )
+            ]
 
             results: list[VerificationOut] = []
             resolved_count = 0
             failed_count = 0
+            applied_fix_ids: list[str] = []
+            failed_fix_ids: list[str] = []
+            explained_finding_ids: list[str] = []
+            ver_records: list[VerificationRecord] = []
 
             for f, fix, checks in applied_items:
                 is_resolved = f.fingerprint not in new_scan_fps
                 verdict = Verdict.RESOLVED if is_resolved else Verdict.STILL_OPEN
                 if is_resolved:
-                    fix_repo.set_status(fix.id, FixStatus.APPLIED.value, approved_at=now)
-                    finding_repo.update_status(f.id, FindingStatus.VERIFIED.value)
+                    applied_fix_ids.append(fix.id)
+                    if f.id not in verified_finding_ids:
+                        verified_finding_ids.append(f.id)
                     resolved_count += 1
                 else:
-                    fix_repo.set_status(fix.id, FixStatus.FAILED_VERIFICATION.value)
-                    finding_repo.update_status(f.id, FindingStatus.EXPLAINED.value)
+                    failed_fix_ids.append(fix.id)
+                    explained_finding_ids.append(f.id)
                     failed_count += 1
 
                 ver_out = VerificationOut(
@@ -725,25 +823,31 @@ async def approve_all_fixes(
                     code_sha256_after=sha_after,
                     analyzers=analyzers_out,
                 )
-                ver_repo.create(
+                ver_records.append(
                     VerificationRecord(
                         id=str(uuid.uuid4()),
                         finding_id=f.id,
                         fix_id=fix.id,
                         verdict=verdict.value,
-                        resolved_json=json.dumps(resolved_ids_all),
-                        still_open_json=json.dumps(still_open_ids_all),
+                        resolved_json=resolved_json,
+                        still_open_json=still_open_json,
                         new_findings_json="[]",
                         patch_checks_json=ver_out.patch_checks.model_dump_json(),
                         sha_before=sha_before,
                         sha_after=sha_after,
-                        analyzers_json=json.dumps([a.model_dump() for a in analyzers_out]),
+                        analyzers_json=analyzers_dump,
                         created_at=now,
                     )
                 )
                 results.append(ver_out)
 
-            # Retry any initially skipped patches sequentially (e.g., overlapping lines)
+            finding_repo.bulk_update_status(verified_finding_ids, FindingStatus.VERIFIED.value)
+            finding_repo.bulk_update_status(explained_finding_ids, FindingStatus.EXPLAINED.value)
+            fix_repo.bulk_set_status(applied_fix_ids, FixStatus.APPLIED.value, approved_at=now)
+            fix_repo.bulk_set_status(failed_fix_ids, FixStatus.FAILED_VERIFICATION.value)
+            ver_repo.bulk_create(ver_records)
+
+            # Retry any genuinely unrelocatable custom patches sequentially
             for f, _fix, _checks in rejected_items:
                 latest_f = finding_repo.get(user_id, f.id)
                 if latest_f is None or latest_f.status != FindingStatus.FIX_PROPOSED.value:

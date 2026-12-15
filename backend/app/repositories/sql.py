@@ -327,6 +327,14 @@ class SqlFindingRepository(FindingRepository):
         self.db.execute(update(FindingRow).where(FindingRow.id == finding_id).values(status=status))
         self.db.commit()
 
+    def bulk_update_status(self, finding_ids: list[str], status: str) -> None:
+        if not finding_ids:
+            return
+        self.db.execute(
+            update(FindingRow).where(FindingRow.id.in_(finding_ids)).values(status=status)
+        )
+        self.db.commit()
+
     def save_explanation_and_impact(
         self,
         finding_id: str,
@@ -363,11 +371,44 @@ class SqlFixRepository(FixRepository):
         self.db.commit()
         return fix
 
+    def bulk_create(self, fixes: list[FixRecord]) -> None:
+        if not fixes:
+            return
+        rows = [
+            FixRow(
+                id=fix.id,
+                finding_id=fix.finding_id,
+                diff=fix.diff,
+                reasoning_json=fix.reasoning_json,
+                source=fix.source,
+                status=fix.status,
+                checks_json=fix.checks_json,
+                created_at=fix.created_at,
+                approved_at=fix.approved_at,
+            )
+            for fix in fixes
+        ]
+        self.db.add_all(rows)
+        self.db.commit()
+
     def get_latest_for_finding(self, finding_id: str) -> FixRecord | None:
         row = self.db.scalar(
             select(FixRow).where(FixRow.finding_id == finding_id).order_by(FixRow.created_at.desc())
         )
         return _to_fix(row) if row else None
+
+    def list_latest_for_scan(self, scan_id: str) -> dict[str, FixRecord]:
+        rows = self.db.scalars(
+            select(FixRow)
+            .join(FindingRow, FixRow.finding_id == FindingRow.id)
+            .where(FindingRow.scan_id == scan_id)
+            .order_by(FixRow.created_at.desc())
+        ).all()
+        latest: dict[str, FixRecord] = {}
+        for row in rows:
+            if row.finding_id not in latest:
+                latest[row.finding_id] = _to_fix(row)
+        return latest
 
     def set_status(
         self,
@@ -379,6 +420,20 @@ class SqlFixRepository(FixRepository):
         if approved_at is not None:
             values["approved_at"] = approved_at
         self.db.execute(update(FixRow).where(FixRow.id == fix_id).values(**values))
+        self.db.commit()
+
+    def bulk_set_status(
+        self,
+        fix_ids: list[str],
+        status: str,
+        approved_at: datetime | None = None,
+    ) -> None:
+        if not fix_ids:
+            return
+        values: dict[str, object] = {"status": status}
+        if approved_at is not None:
+            values["approved_at"] = approved_at
+        self.db.execute(update(FixRow).where(FixRow.id.in_(fix_ids)).values(**values))
         self.db.commit()
 
 
@@ -407,6 +462,29 @@ class SqlVerificationRepository(VerificationRepository):
         self.db.commit()
         return ver
 
+    def bulk_create(self, verifications: list[VerificationRecord]) -> None:
+        if not verifications:
+            return
+        rows = [
+            VerificationRow(
+                id=ver.id,
+                finding_id=ver.finding_id,
+                fix_id=ver.fix_id,
+                verdict=ver.verdict,
+                resolved_json=ver.resolved_json,
+                still_open_json=ver.still_open_json,
+                new_findings_json=ver.new_findings_json,
+                patch_checks_json=ver.patch_checks_json,
+                sha_before=ver.sha_before,
+                sha_after=ver.sha_after,
+                analyzers_json=ver.analyzers_json,
+                created_at=ver.created_at,
+            )
+            for ver in verifications
+        ]
+        self.db.add_all(rows)
+        self.db.commit()
+
     def latest_for_finding(self, finding_id: str) -> VerificationRecord | None:
         row = self.db.scalar(
             select(VerificationRow)
@@ -414,6 +492,19 @@ class SqlVerificationRepository(VerificationRepository):
             .order_by(VerificationRow.created_at.desc())
         )
         return _to_ver(row) if row else None
+
+    def list_latest_for_scan(self, scan_id: str) -> dict[str, VerificationRecord]:
+        rows = self.db.scalars(
+            select(VerificationRow)
+            .join(FindingRow, VerificationRow.finding_id == FindingRow.id)
+            .where(FindingRow.scan_id == scan_id)
+            .order_by(VerificationRow.created_at.desc())
+        ).all()
+        latest: dict[str, VerificationRecord] = {}
+        for row in rows:
+            if row.finding_id not in latest:
+                latest[row.finding_id] = _to_ver(row)
+        return latest
 
 
 class SqlReportRepository(ReportRepository):
