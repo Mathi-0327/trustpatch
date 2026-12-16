@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -106,10 +105,11 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
   const [devResetUrl, setDevResetUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const providersQuery = useQuery({
-    queryKey: ['auth-providers'],
-    queryFn: () => api.authProviders(),
-  });
+  useEffect(() => {
+    if (oauthError) {
+      setError(oauthError);
+    }
+  }, [oauthError]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,15 +138,10 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
 
   const handleGoogleSignIn = () => {
     setError(null);
-    if (providersQuery.data && !providersQuery.data.google_enabled) {
-      setError(
-        'Google Sign-In is not configured on the backend yet (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).'
-      );
-      return;
-    }
-    const nextPath = location.pathname.startsWith('/scans/') || location.pathname === '/history'
-      ? location.pathname
-      : '/';
+    const nextPath =
+      location.pathname.startsWith('/scans/') || location.pathname === '/history'
+        ? location.pathname
+        : '/';
     window.location.assign(`/api/auth/google/start?next=${encodeURIComponent(nextPath)}`);
   };
 
