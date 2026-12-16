@@ -27,6 +27,12 @@ export class ApiError extends Error {
   }
 }
 
+const RETRYABLE_GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
@@ -38,12 +44,36 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set('X-Requested-With', 'TrustPatch');
   }
 
-  const res = await fetch(path, {
-    ...init,
-    method,
-    headers,
-    credentials: 'include',
-  });
+  const maxAttempts = method === 'GET' ? 3 : 1;
+  let res: Response | null = null;
+  let lastNetErr: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      res = await fetch(path, {
+        ...init,
+        method,
+        headers,
+        credentials: 'include',
+      });
+      if (!RETRYABLE_GATEWAY_STATUSES.has(res.status) || attempt === maxAttempts) {
+        break;
+      }
+    } catch (err) {
+      if (init.signal?.aborted) {
+        throw err;
+      }
+      lastNetErr = err;
+      if (attempt === maxAttempts) {
+        throw err;
+      }
+    }
+    await delayMs(900 * attempt);
+  }
+
+  if (!res) {
+    throw lastNetErr instanceof Error ? lastNetErr : new Error('Network request failed');
+  }
 
   if (res.status === 204) {
     return undefined as T;
@@ -120,9 +150,10 @@ export const api = {
       }),
     }),
 
-  liveCheck: (filename: string, language: string, code: string) =>
+  liveCheck: (filename: string, language: string, code: string, signal?: AbortSignal) =>
     request<LiveCheckResponse>('/api/scans/check', {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         filename,
         language,

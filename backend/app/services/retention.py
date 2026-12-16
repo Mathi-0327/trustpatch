@@ -3,7 +3,7 @@
 import hashlib
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from app.core.security import hash_client_ip
@@ -34,8 +34,9 @@ def run_retention_cleanup(
     scan_repo: ScanRepository,
     report_repo: ReportRepository,
 ) -> int:
-    """Delete expired scans and their report artifacts from disk."""
+    """Mark stale interrupted scans as failed and delete expired scans/artifacts."""
     now = datetime.now(UTC)
+    scan_repo.fail_stale_scans(now - timedelta(minutes=3))
     expired_ids = scan_repo.delete_expired(now)
     if not expired_ids:
         return 0

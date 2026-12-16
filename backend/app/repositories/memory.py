@@ -134,6 +134,16 @@ class InMemoryScanRepository(ScanRepository):
             del self.store.scans[sid]
         return expired
 
+    def fail_stale_scans(self, cutoff: datetime) -> int:
+        count = 0
+        for s in self.store.scans.values():
+            if s.status in {"queued", "running"} and s.created_at < cutoff:
+                s.status = "failed"
+                s.stage = "failed"
+                s.warnings_json = '["Scan interrupted before completion; please re-run"]'
+                count += 1
+        return count
+
 
 class InMemoryFindingRepository(FindingRepository):
     """In-memory FindingRepository."""

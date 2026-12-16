@@ -1,10 +1,11 @@
-import { CheckCheck, ChevronRight, Filter } from 'lucide-react';
+import { CheckCheck, ChevronRight, Filter, Loader2 } from 'lucide-react';
 import type { Finding, ScanSummary, Severity } from '../types/api';
 import { SeverityBadge, StatusPill } from './SeverityBadge';
 
 interface FindingsPanelProps {
   summary: ScanSummary | null;
   findings: Finding[];
+  loading?: boolean;
   selectedFindingId: string | null;
   severityFilter: string;
   statusFilter: string;
@@ -28,6 +29,7 @@ const LEFT_ACCENT: Record<Severity, string> = {
 export function FindingsPanel({
   summary,
   findings,
+  loading = false,
   selectedFindingId,
   severityFilter,
   statusFilter,
@@ -120,7 +122,12 @@ export function FindingsPanel({
         )}
       </div>
 
-      {findings.length === 0 ? (
+      {loading && findings.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 rounded-card border border-tp-border bg-tp-surface p-8 text-center text-sm text-tp-muted">
+          <Loader2 className="h-4 w-4 animate-spin text-tp-accent" aria-hidden="true" />
+          Loading findings…
+        </div>
+      ) : findings.length === 0 ? (
         <div className="rounded-card border border-tp-border bg-tp-surface p-8 text-center text-sm text-tp-muted">
           No findings match the current filter.
         </div>

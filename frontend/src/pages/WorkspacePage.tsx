@@ -92,15 +92,19 @@ export function WorkspacePage({
       setLiveCheck(null);
       return;
     }
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void api
-        .liveCheck(filename || 'submission.py', language, code)
+        .liveCheck(filename || 'submission.py', language, code, controller.signal)
         .then((res) => setLiveCheck(res))
         .catch(() => {
-          /* ignore transient live-check errors while typing */
+          /* ignore transient/aborted live-check errors while typing */
         });
     }, 450);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [code, filename, language, viewMode]);
 
   const handleDownloadCorrected = async () => {
@@ -120,11 +124,24 @@ export function WorkspacePage({
     URL.revokeObjectURL(url);
   };
 
+  const prevRouteScanIdRef = useRef<string | undefined>(routeScanId);
+
   useEffect(() => {
     if (routeScanId) {
       setActiveScanId(routeScanId);
       setViewMode('original');
+      setSelectedFindingId(null);
+      setSeverityFilter('');
+      setStatusFilter('');
+      setActiveTab('findings');
+      setScanError(null);
+    } else if (prevRouteScanIdRef.current) {
+      setActiveScanId(null);
+      setSelectedFindingId(null);
+      setScanError(null);
+      setActiveTab('findings');
     }
+    prevRouteScanIdRef.current = routeScanId;
   }, [routeScanId]);
 
   const samplesQuery = useQuery({
@@ -916,15 +933,19 @@ export function WorkspacePage({
                   aria-hidden="true"
                 />
                 <div className="font-display text-sm font-bold text-tp-ink">
-                  Running static analysis pipeline…
+                  {routeScanId && scanQuery.isLoading
+                    ? 'Loading saved scan…'
+                    : 'Running static analysis pipeline…'}
                 </div>
-                <div className="text-xs text-tp-muted">
-                  Stage:{' '}
-                  <span className="font-mono font-medium text-tp-ink">
-                    {scan?.stage ?? 'queued'}
-                  </span>{' '}
-                  (Validating → Analysing → Explaining → Preparing fixes)
-                </div>
+                {!(routeScanId && scanQuery.isLoading) && (
+                  <div className="text-xs text-tp-muted">
+                    Stage:{' '}
+                    <span className="font-mono font-medium text-tp-ink">
+                      {scan?.stage ?? 'queued'}
+                    </span>{' '}
+                    (Validating → Analysing → Explaining → Preparing fixes)
+                  </div>
+                )}
               </div>
             )}
 
@@ -934,6 +955,9 @@ export function WorkspacePage({
                   <FindingsPanel
                     summary={scan.summary}
                     findings={findings}
+                    loading={
+                      findingsQuery.isLoading || (findingsQuery.isFetching && !findingsQuery.data)
+                    }
                     selectedFindingId={selectedFinding?.id ?? null}
                     severityFilter={severityFilter}
                     statusFilter={statusFilter}

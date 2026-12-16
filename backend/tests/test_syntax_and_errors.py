@@ -145,3 +145,24 @@ def test_live_check_and_download_corrected_code_api(check_client: TestClient) ->
     assert 'filename="fixed_math.js"' in dl.headers["Content-Disposition"]
     assert "function add(a, b)" in dl.text
     assert "return a + b;" in dl.text
+
+
+@pytest.mark.asyncio
+async def test_python_inline_suite_not_flagged_as_missing_colon() -> None:
+    """Single-line Python def/if with an inline suite already has a valid colon."""
+    code = (
+        "import sqlite3\n"
+        "def get_user(name): return sqlite3.connect('db').execute('SELECT 1').fetchall()\n"
+        "def run_eval(expr): return eval(expr)\n"
+        "def broken(x: int)\n"
+        "    return x\n"
+    )
+    ctx = await build_full_pipeline().run(
+        ScanContext(raw_code=code, filename="inline.py", language="python", use_ai=False)
+    )
+    colon_errors = [
+        f
+        for f in ctx.findings
+        if f.rule_id == "ERR-SYNTAX-001" and "Missing ':'" in f.title
+    ]
+    assert [f.line for f in colon_errors] == [4]

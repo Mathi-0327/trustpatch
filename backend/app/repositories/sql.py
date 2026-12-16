@@ -259,6 +259,19 @@ class SqlScanRepository(ScanRepository):
             self.db.commit()
         return expired_ids
 
+    def fail_stale_scans(self, cutoff: datetime) -> int:
+        res = self.db.execute(
+            update(ScanRow)
+            .where(ScanRow.status.in_(["queued", "running"]), ScanRow.created_at < cutoff)
+            .values(
+                status="failed",
+                stage="failed",
+                warnings_json='["Scan interrupted before completion; please re-run"]',
+            )
+        )
+        self.db.commit()
+        return int(getattr(res, "rowcount", 0) or 0)
+
 
 class SqlFindingRepository(FindingRepository):
     """SQLAlchemy FindingRepository."""

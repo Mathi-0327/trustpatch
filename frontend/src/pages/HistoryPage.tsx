@@ -42,9 +42,23 @@ export function HistoryPage() {
       findings += s.summary.total;
       resolved += s.summary.resolved;
     }
-    const rate = findings > 0 ? Math.round((resolved / findings) * 100) : 100;
+    const rate = findings > 0 ? Math.round((resolved / findings) * 100) : null;
     return { totalScans: scans.length, findings, resolved, rate };
   }, [scans]);
+
+  const formatResolution = (s: (typeof scans)[number]): string => {
+    if (s.status === 'queued' || s.status === 'running') {
+      return 'In progress';
+    }
+    if (s.status === 'failed') {
+      return 'Failed';
+    }
+    if (s.summary.total === 0) {
+      return '0/0 (Clean)';
+    }
+    const pct = Math.round((s.summary.resolved / s.summary.total) * 100);
+    return `${s.summary.resolved}/${s.summary.total} (${pct}%)`;
+  };
 
   return (
     <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-6 sm:py-8 space-y-8">
@@ -80,20 +94,24 @@ export function HistoryPage() {
           <div className="text-[11px] font-semibold uppercase tracking-wider text-tp-muted">
             Recorded Scans
           </div>
-          <div className="mt-1 font-display text-2xl font-bold text-tp-ink">{totals.totalScans}</div>
+          <div className="mt-1 font-display text-2xl font-bold text-tp-ink">
+            {scansQuery.isLoading ? '—' : totals.totalScans}
+          </div>
         </div>
         <div className="rounded-card border border-tp-border bg-tp-surface p-4 shadow-card">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-tp-muted">
             Findings Tracked
           </div>
-          <div className="mt-1 font-display text-2xl font-bold text-tp-ink">{totals.findings}</div>
+          <div className="mt-1 font-display text-2xl font-bold text-tp-ink">
+            {scansQuery.isLoading ? '—' : totals.findings}
+          </div>
         </div>
         <div className="rounded-card border border-tp-border bg-tp-surface p-4 shadow-card">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-tp-muted">
             Verified Resolution Rate
           </div>
           <div className="mt-1 font-display text-2xl font-bold text-tp-accent">
-            {totals.rate}%
+            {scansQuery.isLoading || totals.rate === null ? '—' : `${totals.rate}%`}
           </div>
         </div>
       </div>
@@ -115,10 +133,6 @@ export function HistoryPage() {
             {/* Mobile Card List (no horizontal table scrolling needed) */}
             <div className="space-y-2.5 sm:hidden">
               {filteredScans.map((s) => {
-                const pct =
-                  s.summary.total > 0
-                    ? Math.round((s.summary.resolved / s.summary.total) * 100)
-                    : 100;
                 return (
                   <div
                     key={s.id}
@@ -142,8 +156,16 @@ export function HistoryPage() {
                       <span className="text-tp-muted">
                         Findings: <strong className="text-tp-ink">{s.summary.total}</strong>
                       </span>
-                      <span className="font-medium text-tp-accent">
-                        Resolved: {s.summary.resolved}/{s.summary.total} ({pct}%)
+                      <span
+                        className={`font-medium ${
+                          s.status === 'failed'
+                            ? 'text-red-600 dark:text-red-400'
+                            : s.status === 'running' || s.status === 'queued'
+                              ? 'text-tp-muted'
+                              : 'text-tp-accent'
+                        }`}
+                      >
+                        Resolved: {formatResolution(s)}
                       </span>
                     </div>
 
@@ -185,10 +207,6 @@ export function HistoryPage() {
                 </thead>
                 <tbody className="divide-y divide-tp-border">
                   {filteredScans.map((s) => {
-                    const pct =
-                      s.summary.total > 0
-                        ? Math.round((s.summary.resolved / s.summary.total) * 100)
-                        : 100;
                     return (
                       <tr key={s.id} className="hover:bg-tp-surfaceAlt/40 transition">
                         <td className="px-4 py-3 text-xs text-tp-muted whitespace-nowrap">
@@ -204,8 +222,16 @@ export function HistoryPage() {
                         </td>
                         <td className="px-4 py-3 text-xs capitalize text-tp-muted">{s.status}</td>
                         <td className="px-4 py-3 font-mono text-xs text-tp-ink">{s.summary.total}</td>
-                        <td className="px-4 py-3 text-xs font-medium text-tp-accent">
-                          {s.summary.resolved}/{s.summary.total} ({pct}%)
+                        <td
+                          className={`px-4 py-3 text-xs font-medium ${
+                            s.status === 'failed'
+                              ? 'text-red-600 dark:text-red-400'
+                              : s.status === 'running' || s.status === 'queued'
+                                ? 'text-tp-muted'
+                                : 'text-tp-accent'
+                          }`}
+                        >
+                          {formatResolution(s)}
                         </td>
                         <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
                           <Link

@@ -180,6 +180,9 @@ class ScanRepository(ABC):
     @abstractmethod
     def delete_expired(self, now: datetime) -> list[str]: ...
 
+    @abstractmethod
+    def fail_stale_scans(self, cutoff: datetime) -> int: ...
+
 
 class FindingRepository(ABC):
     """Finding storage interface (IDOR-safe via scan user_id check)."""

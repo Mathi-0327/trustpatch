@@ -19,6 +19,7 @@ import { BrandMark } from '../components/BrandMark';
 
 interface AuthPageProps {
   onAuthenticated: (user: User, loadDemoSample?: boolean) => void;
+  notice?: string;
 }
 
 const PIPELINE_STEPS = [
@@ -63,7 +64,7 @@ const SUPPORTED_STACK = [
   'YAML',
 ];
 
-export function AuthPage({ onAuthenticated }: AuthPageProps) {
+export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
   const { theme, toggleTheme } = useTheme();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
@@ -222,6 +223,15 @@ export function AuthPage({ onAuthenticated }: AuthPageProps) {
                     Access your scan history, audit logs, and verification reports.
                   </p>
                 </div>
+
+                {notice && (
+                  <div
+                    role="status"
+                    className="rounded-btn border border-tp-borderStrong bg-tp-surfaceAlt px-3 py-2 text-xs text-tp-ink"
+                  >
+                    {notice}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 rounded-btn border border-tp-border bg-tp-surfaceAlt p-1">
                   <button

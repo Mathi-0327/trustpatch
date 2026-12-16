@@ -131,15 +131,15 @@ export function ReportPanel({
         <div className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-tp-muted">
           Before vs After Severity
         </div>
-        <div className="h-48 w-full">
-          <ResponsiveContainer width="100%" height="100%">
+        <div className="h-48 w-full min-w-0">
+          <ResponsiveContainer width="100%" height={188} minWidth={0}>
             <BarChart data={chartData}>
               <XAxis dataKey="severity" stroke={axisColor} fontSize={11} />
               <YAxis stroke={axisColor} fontSize={11} allowDecimals={false} />
               <Tooltip contentStyle={tooltipStyle} />
               <Legend wrapperStyle={{ fontSize: '12px' }} />
-              <Bar dataKey="Before" fill="#DC2626" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="After" fill="#059669" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="Before" fill="#DC2626" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+              <Bar dataKey="After" fill="#059669" radius={[4, 4, 0, 0]} isAnimationActive={false} />
             </BarChart>
           </ResponsiveContainer>
         </div>

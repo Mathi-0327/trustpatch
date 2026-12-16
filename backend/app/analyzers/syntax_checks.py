@@ -657,6 +657,19 @@ def _scan_keyword_typos(
     return findings
 
 
+def _has_top_level_colon(code_only: str) -> bool:
+    """Return True if a colon appears outside parentheses, brackets, or braces."""
+    depth = 0
+    for ch in code_only:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == ":" and depth == 0:
+            return True
+    return False
+
+
 def _scan_python_deep(source_code: str) -> list[RawFinding]:
     """Detect Python syntax errors, missing colons, undefined names, and unreachable code."""
     findings: list[RawFinding] = []
@@ -665,7 +678,12 @@ def _scan_python_deep(source_code: str) -> list[RawFinding]:
     # 1. Missing colon on single-line compound Python headers
     for line_no, raw_line in enumerate(lines, start=1):
         code_only = _strip_strings_and_comments(raw_line, "python").strip()
-        if not code_only or code_only.endswith(":") or code_only.endswith("\\"):
+        if (
+            not code_only
+            or code_only.endswith(":")
+            or code_only.endswith("\\")
+            or _has_top_level_colon(code_only)
+        ):
             continue
         if _PY_HEADER_RE.match(code_only):
             # Only flag if brackets on this line are balanced (not multiline header)
