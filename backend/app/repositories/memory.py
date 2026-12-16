@@ -10,6 +10,8 @@ from app.repositories.base import (
     FindingRepository,
     FixRecord,
     FixRepository,
+    PasswordResetRepository,
+    PasswordResetTokenRecord,
     ReportRecord,
     ReportRepository,
     ScanRecord,
@@ -32,6 +34,7 @@ class MemoryStore:
     verifications: dict[str, VerificationRecord] = field(default_factory=dict)
     reports: dict[str, ReportRecord] = field(default_factory=dict)
     audit_logs: list[AuditRecord] = field(default_factory=list)
+    password_resets: dict[str, PasswordResetTokenRecord] = field(default_factory=dict)
 
 
 class InMemoryUserRepository(UserRepository):
@@ -59,6 +62,12 @@ class InMemoryUserRepository(UserRepository):
         if user_id in self.store.users:
             self.store.users[user_id].failed_logins = failed_logins
             self.store.users[user_id].locked_until = locked_until
+
+    def update_password(self, user_id: str, password_hash: str) -> None:
+        if user_id in self.store.users:
+            self.store.users[user_id].password_hash = password_hash
+            self.store.users[user_id].failed_logins = 0
+            self.store.users[user_id].locked_until = None
 
 
 class InMemoryScanRepository(ScanRepository):
@@ -320,3 +329,32 @@ class InMemoryAuditRepository(AuditRepository):
         items = [r for r in self.store.audit_logs if r.user_id == user_id]
         items.sort(key=lambda r: r.created_at, reverse=True)
         return items[:limit]
+
+
+class InMemoryPasswordResetRepository(PasswordResetRepository):
+    """In-memory PasswordResetRepository."""
+
+    def __init__(self, store: MemoryStore) -> None:
+        self.store = store
+
+    def create(self, record: PasswordResetTokenRecord) -> PasswordResetTokenRecord:
+        self.store.password_resets[record.id] = record
+        return record
+
+    def get_active_by_hash(
+        self, token_hash: str, now: datetime
+    ) -> PasswordResetTokenRecord | None:
+        for rec in self.store.password_resets.values():
+            if rec.token_hash == token_hash and rec.used_at is None and rec.expires_at > now:
+                return rec
+        return None
+
+    def mark_used(self, token_id: str, used_at: datetime) -> None:
+        rec = self.store.password_resets.get(token_id)
+        if rec is not None:
+            rec.used_at = used_at
+
+    def invalidate_for_user(self, user_id: str, used_at: datetime) -> None:
+        for rec in self.store.password_resets.values():
+            if rec.user_id == user_id and rec.used_at is None:
+                rec.used_at = used_at

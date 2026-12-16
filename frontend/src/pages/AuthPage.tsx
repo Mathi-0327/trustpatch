@@ -1,10 +1,13 @@
 import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowLeft,
   ArrowRight,
   CheckCircle2,
   Eye,
   EyeOff,
   Lock,
+  Mail,
   Moon,
   Search,
   ShieldCheck,
@@ -12,6 +15,7 @@ import {
   Sun,
   Wrench,
 } from 'lucide-react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api/client';
 import { useTheme } from '../context/ThemeContext';
 import type { User } from '../types/api';
@@ -64,20 +68,62 @@ const SUPPORTED_STACK = [
   'YAML',
 ];
 
+function GoogleMark() {
+  return (
+    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.3 0 6.08-1.09 8.105-2.96l-3.88-3.05c-1.08.72-2.46 1.15-4.225 1.15-3.25 0-6-2.19-6.98-5.14H1.01v3.15C3.03 21.15 7.21 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.02 14a7.2 7.2 0 0 1 0-4V6.85H1.01a12 12 0 0 0 0 10.3L5.02 14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.03 2.85 1.01 6.85L5.02 10c.98-2.95 3.73-5.25 6.98-5.25Z"
+      />
+    </svg>
+  );
+}
+
 export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
   const { theme, toggleTheme } = useTheme();
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const oauthError = searchParams.get('auth_error');
+
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(oauthError);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
+  const [devResetUrl, setDevResetUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const providersQuery = useQuery({
+    queryKey: ['auth-providers'],
+    queryFn: () => api.authProviders(),
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setResetMessage(null);
+    setDevResetUrl(null);
     setBusy(true);
     try {
+      if (mode === 'forgot') {
+        const res = await api.forgotPassword(email);
+        setResetMessage(res.message);
+        setDevResetUrl(res.dev_reset_url);
+        return;
+      }
       if (mode === 'register') {
         await api.register(email, password);
       }
@@ -88,6 +134,20 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleGoogleSignIn = () => {
+    setError(null);
+    if (providersQuery.data && !providersQuery.data.google_enabled) {
+      setError(
+        'Google Sign-In is not configured on the backend yet (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).'
+      );
+      return;
+    }
+    const nextPath = location.pathname.startsWith('/scans/') || location.pathname === '/history'
+      ? location.pathname
+      : '/';
+    window.location.assign(`/api/auth/google/start?next=${encodeURIComponent(nextPath)}`);
   };
 
   const handleDemo = async () => {
@@ -217,10 +277,16 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
               <div className="rounded-card border border-tp-border bg-tp-surface p-6 sm:p-7 shadow-elevated space-y-5">
                 <div>
                   <h2 className="font-display text-lg font-bold text-tp-ink">
-                    {mode === 'login' ? 'Sign in to Studio' : 'Create your workspace'}
+                    {mode === 'login'
+                      ? 'Sign in to Studio'
+                      : mode === 'register'
+                        ? 'Create your workspace'
+                        : 'Reset your password'}
                   </h2>
                   <p className="mt-1 text-xs text-tp-muted">
-                    Access your scan history, audit logs, and verification reports.
+                    {mode === 'forgot'
+                      ? 'Enter your account email and we will send a password reset link.'
+                      : 'Access your scan history, audit logs, and verification reports.'}
                   </p>
                 </div>
 
@@ -233,36 +299,60 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 rounded-btn border border-tp-border bg-tp-surfaceAlt p-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('login');
-                      setError(null);
-                    }}
-                    className={`rounded-[5px] py-1.5 text-xs font-semibold transition ${
-                      mode === 'login'
-                        ? 'bg-tp-surface text-tp-ink shadow-sm'
-                        : 'text-tp-muted hover:text-tp-ink'
-                    }`}
-                  >
-                    Sign in
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('register');
-                      setError(null);
-                    }}
-                    className={`rounded-[5px] py-1.5 text-xs font-semibold transition ${
-                      mode === 'register'
-                        ? 'bg-tp-surface text-tp-ink shadow-sm'
-                        : 'text-tp-muted hover:text-tp-ink'
-                    }`}
-                  >
-                    Create account
-                  </button>
-                </div>
+                {mode !== 'forgot' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      disabled={busy}
+                      className="inline-flex w-full items-center justify-center gap-2.5 rounded-btn border border-tp-borderStrong bg-tp-bg py-2.5 px-4 text-sm font-semibold text-tp-ink hover:bg-tp-surfaceAlt transition disabled:opacity-50"
+                    >
+                      <GoogleMark />
+                      Continue with Google
+                    </button>
+
+                    <div className="relative flex items-center">
+                      <div className="flex-grow border-t border-tp-border" />
+                      <span className="mx-3 text-[11px] uppercase tracking-wider text-tp-subtle">
+                        or with email
+                      </span>
+                      <div className="flex-grow border-t border-tp-border" />
+                    </div>
+
+                    <div className="grid grid-cols-2 rounded-btn border border-tp-border bg-tp-surfaceAlt p-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('login');
+                          setError(null);
+                          setResetMessage(null);
+                        }}
+                        className={`rounded-[5px] py-1.5 text-xs font-semibold transition ${
+                          mode === 'login'
+                            ? 'bg-tp-surface text-tp-ink shadow-sm'
+                            : 'text-tp-muted hover:text-tp-ink'
+                        }`}
+                      >
+                        Sign in
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('register');
+                          setError(null);
+                          setResetMessage(null);
+                        }}
+                        className={`rounded-[5px] py-1.5 text-xs font-semibold transition ${
+                          mode === 'register'
+                            ? 'bg-tp-surface text-tp-ink shadow-sm'
+                            : 'text-tp-muted hover:text-tp-ink'
+                        }`}
+                      >
+                        Create account
+                      </button>
+                    </div>
+                  </>
+                )}
 
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <div>
@@ -280,38 +370,79 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
                     />
                   </div>
 
-                  <div>
-                    <label htmlFor="auth-password" className="block text-xs font-medium text-tp-ink">
-                      Password{' '}
-                      {mode === 'register' && (
-                        <span className="font-normal text-tp-muted">(min 10 chars)</span>
-                      )}
-                    </label>
-                    <div className="relative mt-1.5">
-                      <input
-                        id="auth-password"
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        minLength={mode === 'register' ? 10 : 1}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••••••••"
-                        className="w-full rounded-btn border border-tp-border bg-tp-bg px-3 py-2 pr-9 text-sm text-tp-ink placeholder-tp-subtle focus:border-tp-borderStrong focus:outline-none focus:ring-2 focus:ring-tp-ink/15"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((v) => !v)}
-                        aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-tp-subtle hover:text-tp-ink"
-                      >
-                        {showPassword ? (
-                          <EyeOff className="h-4 w-4" aria-hidden="true" />
-                        ) : (
-                          <Eye className="h-4 w-4" aria-hidden="true" />
+                  {mode !== 'forgot' && (
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="auth-password"
+                          className="block text-xs font-medium text-tp-ink"
+                        >
+                          Password{' '}
+                          {mode === 'register' && (
+                            <span className="font-normal text-tp-muted">(min 10 chars)</span>
+                          )}
+                        </label>
+                        {mode === 'login' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMode('forgot');
+                              setError(null);
+                              setResetMessage(null);
+                              setDevResetUrl(null);
+                            }}
+                            className="text-xs font-medium text-tp-muted hover:text-tp-ink underline underline-offset-2 transition"
+                          >
+                            Forgot password?
+                          </button>
                         )}
-                      </button>
+                      </div>
+                      <div className="relative mt-1.5">
+                        <input
+                          id="auth-password"
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={mode === 'register' ? 10 : 1}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="••••••••••••"
+                          className="w-full rounded-btn border border-tp-border bg-tp-bg px-3 py-2 pr-9 text-sm text-tp-ink placeholder-tp-subtle focus:border-tp-borderStrong focus:outline-none focus:ring-2 focus:ring-tp-ink/15"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-tp-subtle hover:text-tp-ink"
+                        >
+                          {showPassword ? (
+                            <EyeOff className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <Eye className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
+
+                  {resetMessage && (
+                    <div
+                      role="status"
+                      className="rounded-btn border border-tp-accent/40 bg-tp-accent/10 px-3 py-2.5 text-xs text-tp-accent space-y-2"
+                    >
+                      <div className="flex items-start gap-2">
+                        <Mail className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{resetMessage}</span>
+                      </div>
+                      {devResetUrl && (
+                        <a
+                          href={devResetUrl}
+                          className="inline-block font-semibold underline hover:opacity-80"
+                        >
+                          Open local reset password link →
+                        </a>
+                      )}
+                    </div>
+                  )}
 
                   {error && (
                     <div
@@ -327,8 +458,30 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
                     disabled={busy}
                     className="w-full rounded-btn bg-tp-primary py-2.5 text-sm font-semibold text-tp-primaryInk hover:opacity-90 transition disabled:opacity-50"
                   >
-                    {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Register & Sign in'}
+                    {busy
+                      ? 'Please wait…'
+                      : mode === 'login'
+                        ? 'Sign in'
+                        : mode === 'register'
+                          ? 'Register & Sign in'
+                          : 'Send reset link'}
                   </button>
+
+                  {mode === 'forgot' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('login');
+                        setError(null);
+                        setResetMessage(null);
+                        setDevResetUrl(null);
+                      }}
+                      className="inline-flex w-full items-center justify-center gap-1.5 text-xs font-medium text-tp-muted hover:text-tp-ink transition"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      Back to sign in
+                    </button>
+                  )}
                 </form>
 
                 <div className="relative flex items-center">

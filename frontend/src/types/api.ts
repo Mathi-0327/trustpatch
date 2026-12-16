@@ -18,6 +18,16 @@ export interface User {
   email: string;
 }
 
+export interface AuthProvidersResponse {
+  google_enabled: boolean;
+  email_delivery_mode: 'resend' | 'smtp' | 'dev';
+}
+
+export interface ForgotPasswordResponse {
+  message: string;
+  dev_reset_url: string | null;
+}
+
 export interface HealthResponse {
   status: string;
   version: string;

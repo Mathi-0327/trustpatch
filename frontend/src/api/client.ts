@@ -1,10 +1,12 @@
 import type {
   ApproveAllResponse,
   AuditEvent,
+  AuthProvidersResponse,
   BatchScanFileInput,
   BatchScanResponse,
   Finding,
   Fix,
+  ForgotPasswordResponse,
   HealthResponse,
   LanguageOption,
   LiveCheckResponse,
@@ -125,6 +127,20 @@ export const api = {
     }),
 
   me: () => request<User>('/api/auth/me'),
+
+  authProviders: () => request<AuthProvidersResponse>('/api/auth/providers'),
+
+  forgotPassword: (email: string) =>
+    request<ForgotPasswordResponse>('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  resetPassword: (token: string, newPassword: string) =>
+    request<{ message: string }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, new_password: newPassword }),
+    }),
 
   listLanguages: () => request<LanguageOption[]>('/api/languages'),
   listSamples: () => request<SampleInfo[]>('/api/samples'),

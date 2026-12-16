@@ -57,6 +57,19 @@ class Settings(BaseSettings):
     llm_model: str = ""
     llm_timeout_seconds: int = 30
 
+    # ---- Google OAuth & Password Reset Email (optional) ----
+    frontend_url: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = ""
+    resend_api_key: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    email_from: str = "TrustPatch <noreply@trustpatch.local>"
+    password_reset_expire_minutes: int = 30
+
     rules_dir: Path = Field(default_factory=lambda: _resolve_project_subdir("rules"))
     samples_dir: Path = Field(default_factory=lambda: _resolve_project_subdir("samples"))
     artifacts_dir: Path = Field(
@@ -89,6 +102,28 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         """Parse comma-separated CORS origins."""
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
+    @property
+    def google_oauth_enabled(self) -> bool:
+        """Return True when Google OAuth client credentials are configured."""
+        return bool(self.google_client_id.strip() and self.google_client_secret.strip())
+
+    @property
+    def email_delivery_mode(self) -> Literal["resend", "smtp", "dev"]:
+        """Return active password-reset email transport."""
+        if self.resend_api_key.strip():
+            return "resend"
+        if self.smtp_host.strip():
+            return "smtp"
+        return "dev"
+
+    @property
+    def resolved_frontend_url(self) -> str:
+        """Return primary frontend origin without trailing slash."""
+        if self.frontend_url.strip():
+            return self.frontend_url.strip().rstrip("/")
+        origins = self.cors_origins_list
+        return origins[0].rstrip("/") if origins else "http://localhost:5173"
 
 
 @lru_cache(maxsize=1)

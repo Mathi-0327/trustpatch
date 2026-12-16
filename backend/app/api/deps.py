@@ -12,6 +12,7 @@ from app.repositories.base import (
     AuditRepository,
     FindingRepository,
     FixRepository,
+    PasswordResetRepository,
     ReportRepository,
     ScanRepository,
     UserRecord,
@@ -22,6 +23,7 @@ from app.repositories.sql import (
     SqlAuditRepository,
     SqlFindingRepository,
     SqlFixRepository,
+    SqlPasswordResetRepository,
     SqlReportRepository,
     SqlScanRepository,
     SqlUserRepository,
@@ -40,6 +42,7 @@ class RepoBundle:
     verifications: VerificationRepository
     reports: ReportRepository
     audit: AuditRepository
+    password_resets: PasswordResetRepository
 
 
 def get_repos(db: Session = Depends(get_db_session)) -> RepoBundle:  # noqa: B008
@@ -52,6 +55,7 @@ def get_repos(db: Session = Depends(get_db_session)) -> RepoBundle:  # noqa: B00
         verifications=SqlVerificationRepository(db),
         reports=SqlReportRepository(db),
         audit=SqlAuditRepository(db),
+        password_resets=SqlPasswordResetRepository(db),
     )
 
 

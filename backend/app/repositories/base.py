@@ -123,6 +123,18 @@ class AuditRecord:
     created_at: datetime
 
 
+@dataclass(slots=True)
+class PasswordResetTokenRecord:
+    """Stored single-use hashed password reset token."""
+
+    id: str
+    user_id: str
+    token_hash: str
+    expires_at: datetime
+    used_at: datetime | None
+    created_at: datetime
+
+
 class UserRepository(ABC):
     """User storage interface."""
 
@@ -142,6 +154,9 @@ class UserRepository(ABC):
         failed_logins: int,
         locked_until: datetime | None,
     ) -> None: ...
+
+    @abstractmethod
+    def update_password(self, user_id: str, password_hash: str) -> None: ...
 
 
 class ScanRepository(ABC):
@@ -286,3 +301,21 @@ class AuditRepository(ABC):
 
     @abstractmethod
     def list_own(self, user_id: str, limit: int = 50) -> list[AuditRecord]: ...
+
+
+class PasswordResetRepository(ABC):
+    """Password reset token storage interface."""
+
+    @abstractmethod
+    def create(self, record: PasswordResetTokenRecord) -> PasswordResetTokenRecord: ...
+
+    @abstractmethod
+    def get_active_by_hash(
+        self, token_hash: str, now: datetime
+    ) -> PasswordResetTokenRecord | None: ...
+
+    @abstractmethod
+    def mark_used(self, token_id: str, used_at: datetime) -> None: ...
+
+    @abstractmethod
+    def invalidate_for_user(self, user_id: str, used_at: datetime) -> None: ...

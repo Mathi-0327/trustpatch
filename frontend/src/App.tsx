@@ -6,6 +6,7 @@ import { AppHeader } from './components/AppHeader';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthPage } from './pages/AuthPage';
 import { HistoryPage } from './pages/HistoryPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import type { User } from './types/api';
 
@@ -53,6 +54,10 @@ function Shell() {
     setLoggedOut(true);
     queryClient.clear();
   };
+
+  if (location.pathname === '/reset-password') {
+    return <ResetPasswordPage />;
+  }
 
   if (meQuery.isLoading && !manualUser && !loggedOut) {
     return (

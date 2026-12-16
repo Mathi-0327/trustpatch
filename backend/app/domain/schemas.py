@@ -44,6 +44,39 @@ class UserOut(BaseModel):
     email: str
 
 
+class AuthProvidersOut(BaseModel):
+    """Public auth provider capabilities for the sign-in screen."""
+
+    google_enabled: bool
+    email_delivery_mode: Literal["resend", "smtp", "dev"]
+
+
+class ForgotPasswordRequest(StrictBaseModel):
+    """Forgot-password email request payload."""
+
+    email: EmailStr
+
+
+class ForgotPasswordResponse(BaseModel):
+    """Anti-enumeration forgot-password acknowledgement (dev link only outside production)."""
+
+    message: str
+    dev_reset_url: str | None = None
+
+
+class ResetPasswordRequest(StrictBaseModel):
+    """Single-use password reset completion payload."""
+
+    token: str = Field(min_length=16, max_length=256)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class MessageResponse(BaseModel):
+    """Generic status message response."""
+
+    message: str
+
+
 # ---- Scans ----
 class ScanOptions(StrictBaseModel):
     """Scan options."""

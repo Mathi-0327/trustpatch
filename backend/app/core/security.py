@@ -90,3 +90,40 @@ def hash_client_ip(ip: str) -> str:
     """Hash client IP with server key so raw IPs are not stored in audit logs."""
     settings = get_settings()
     return hashlib.sha256(f"{settings.secret_key}:{ip}".encode()).hexdigest()[:24]
+
+
+def hash_reset_token(raw_token: str) -> str:
+    """Return SHA-256 hex digest of a raw password reset token."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def create_oauth_state_token(state: str, code_verifier: str, next_path: str) -> str:
+    """Issue short-lived signed JWT binding OAuth CSRF state, PKCE verifier, and next path."""
+    settings = get_settings()
+    now = datetime.now(UTC)
+    payload = {
+        "purpose": "google_oauth_state",
+        "state": state,
+        "cv": code_verifier,
+        "next": next_path,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=10)).timestamp()),
+    }
+    return jwt.encode(payload, settings.secret_key, algorithm="HS256")
+
+
+def decode_oauth_state_token(token: str) -> tuple[str, str, str]:
+    """Verify signed OAuth state JWT and return (state, code_verifier, next_path)."""
+    settings = get_settings()
+    try:
+        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+        if payload.get("purpose") != "google_oauth_state":
+            raise AppError("OAUTH_STATE_INVALID", "Invalid OAuth state", 400)
+        state = payload.get("state")
+        cv = payload.get("cv")
+        nxt = payload.get("next")
+        if not (isinstance(state, str) and isinstance(cv, str) and isinstance(nxt, str)):
+            raise AppError("OAUTH_STATE_INVALID", "Invalid OAuth state payload", 400)
+        return state, cv, nxt
+    except jwt.PyJWTError as exc:
+        raise AppError("OAUTH_STATE_INVALID", "Expired or invalid OAuth state", 400) from exc

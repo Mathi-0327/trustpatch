@@ -1,6 +1,6 @@
 """SQLAlchemy 2.0 implementations of all repository interfaces."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
@@ -9,6 +9,7 @@ from app.db.tables import (
     AuditLogRow,
     FindingRow,
     FixRow,
+    PasswordResetTokenRow,
     ReportRow,
     ScanRow,
     UserRow,
@@ -21,6 +22,8 @@ from app.repositories.base import (
     FindingRepository,
     FixRecord,
     FixRepository,
+    PasswordResetRepository,
+    PasswordResetTokenRecord,
     ReportRecord,
     ReportRepository,
     ScanRecord,
@@ -158,6 +161,14 @@ class SqlUserRepository(UserRepository):
             update(UserRow)
             .where(UserRow.id == user_id)
             .values(failed_logins=failed_logins, locked_until=locked_until)
+        )
+        self.db.commit()
+
+    def update_password(self, user_id: str, password_hash: str) -> None:
+        self.db.execute(
+            update(UserRow)
+            .where(UserRow.id == user_id)
+            .values(password_hash=password_hash, failed_logins=0, locked_until=None)
         )
         self.db.commit()
 
@@ -601,3 +612,66 @@ class SqlAuditRepository(AuditRepository):
             )
             for r in rows
         ]
+
+
+class SqlPasswordResetRepository(PasswordResetRepository):
+    """SQLAlchemy PasswordResetRepository."""
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def create(self, record: PasswordResetTokenRecord) -> PasswordResetTokenRecord:
+        row = PasswordResetTokenRow(
+            id=record.id,
+            user_id=record.user_id,
+            token_hash=record.token_hash,
+            expires_at=record.expires_at,
+            used_at=record.used_at,
+            created_at=record.created_at,
+        )
+        self.db.add(row)
+        self.db.commit()
+        return record
+
+    def get_active_by_hash(
+        self, token_hash: str, now: datetime
+    ) -> PasswordResetTokenRecord | None:
+        row = self.db.scalar(
+            select(PasswordResetTokenRow).where(
+                PasswordResetTokenRow.token_hash == token_hash,
+                PasswordResetTokenRow.used_at.is_(None),
+            )
+        )
+        if row is None:
+            return None
+        exp = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=UTC)
+        cmp_now = now if now.tzinfo else now.replace(tzinfo=UTC)
+        if exp <= cmp_now:
+            return None
+        return PasswordResetTokenRecord(
+            id=row.id,
+            user_id=row.user_id,
+            token_hash=row.token_hash,
+            expires_at=exp,
+            used_at=row.used_at,
+            created_at=row.created_at,
+        )
+
+    def mark_used(self, token_id: str, used_at: datetime) -> None:
+        self.db.execute(
+            update(PasswordResetTokenRow)
+            .where(PasswordResetTokenRow.id == token_id)
+            .values(used_at=used_at)
+        )
+        self.db.commit()
+
+    def invalidate_for_user(self, user_id: str, used_at: datetime) -> None:
+        self.db.execute(
+            update(PasswordResetTokenRow)
+            .where(
+                PasswordResetTokenRow.user_id == user_id,
+                PasswordResetTokenRow.used_at.is_(None),
+            )
+            .values(used_at=used_at)
+        )
+        self.db.commit()
