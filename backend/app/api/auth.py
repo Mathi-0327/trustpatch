@@ -5,7 +5,7 @@ import hashlib
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
@@ -215,18 +215,40 @@ async def auth_providers() -> AuthProvidersOut:
     )
 
 
-def _google_redirect_uri() -> str:
+def _google_redirect_uri(frontend_url: str) -> str:
     settings = get_settings()
     if settings.google_redirect_uri.strip():
         return settings.google_redirect_uri.strip()
-    return f"{settings.resolved_frontend_url}/api/auth/google/callback"
+    return f"{frontend_url}/api/auth/google/callback"
+
+
+def _resolve_frontend_origin(request: Request) -> str:
+    settings = get_settings()
+    if settings.frontend_url.strip():
+        return settings.resolved_frontend_url
+    allowed = {o.rstrip("/") for o in settings.cors_origins_list}
+    for header_name in ("origin", "referer"):
+        raw = request.headers.get(header_name, "").strip()
+        if raw:
+            parsed = urlparse(raw)
+            if parsed.scheme and parsed.netloc:
+                candidate = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+                if candidate in allowed:
+                    return candidate
+    xfh = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    if xfh:
+        xfp = request.headers.get("x-forwarded-proto", "https").split(",")[0].strip()
+        candidate = f"{xfp}://{xfh}".rstrip("/")
+        if candidate in allowed:
+            return candidate
+    return settings.resolved_frontend_url
 
 
 @router.get("/google/start")
-async def google_oauth_start(next: str = "/") -> RedirectResponse:
+async def google_oauth_start(request: Request, next: str = "/") -> RedirectResponse:
     """Initiate Google OAuth 2.0 Authorization Code + PKCE flow."""
     settings = get_settings()
-    frontend_url = settings.resolved_frontend_url
+    frontend_url = _resolve_frontend_origin(request)
     safe_next = _safe_next_path(next)
     if not settings.google_oauth_enabled:
         msg = quote("Google Sign-In is not configured on this server yet.")
@@ -240,7 +262,7 @@ async def google_oauth_start(next: str = "/") -> RedirectResponse:
     params = urlencode(
         {
             "client_id": settings.google_client_id.strip(),
-            "redirect_uri": _google_redirect_uri(),
+            "redirect_uri": _google_redirect_uri(frontend_url),
             "response_type": "code",
             "scope": "openid email profile",
             "state": state,
@@ -276,7 +298,7 @@ async def google_oauth_callback(
 ) -> RedirectResponse:
     """Verify Google OAuth callback, link/create user by verified email, and issue session."""
     settings = get_settings()
-    frontend_url = settings.resolved_frontend_url
+    frontend_url = _resolve_frontend_origin(request)
 
     def _fail_redirect(msg: str) -> RedirectResponse:
         fail_url = f"{frontend_url}/?auth_error={quote(msg)}"
@@ -309,7 +331,7 @@ async def google_oauth_callback(
                     "code": code,
                     "client_id": settings.google_client_id.strip(),
                     "client_secret": settings.google_client_secret.strip(),
-                    "redirect_uri": _google_redirect_uri(),
+                    "redirect_uri": _google_redirect_uri(frontend_url),
                     "grant_type": "authorization_code",
                     "code_verifier": code_verifier,
                 },
@@ -385,7 +407,7 @@ async def forgot_password(
             created_at=now,
         )
     )
-    reset_url = f"{settings.resolved_frontend_url}/reset-password?token={quote(raw_token)}"
+    reset_url = f"{_resolve_frontend_origin(request)}/reset-password?token={quote(raw_token)}"
     mode = await send_password_reset_email(user.email, reset_url)
     record_audit_event(
         repos.audit, user.id, "password_reset_requested", {"mode": mode}, _client_ip(request)

@@ -195,3 +195,15 @@ def test_google_oauth_unconfigured_and_pkce_callback(
     me = auth_client.get("/api/auth/me")
     assert me.status_code == 200
     assert me.json()["email"] == "google.dev@example.com"
+
+
+def test_resolved_frontend_url_prefers_non_localhost_in_production() -> None:
+    """Production frontend URL skips localhost when ALLOWED_ORIGINS lists both."""
+    from app.config import Settings
+
+    cfg = Settings(
+        app_env="production",
+        secret_key="x" * 32,
+        allowed_origins="http://localhost:5173,https://trustpatch-blond.vercel.app",
+    )
+    assert cfg.resolved_frontend_url == "https://trustpatch-blond.vercel.app"

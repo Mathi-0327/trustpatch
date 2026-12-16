@@ -123,6 +123,13 @@ class Settings(BaseSettings):
         if self.frontend_url.strip():
             return self.frontend_url.strip().rstrip("/")
         origins = self.cors_origins_list
+        if self.app_env == "production":
+            prod_origin = next(
+                (o for o in origins if "localhost" not in o and "127.0.0.1" not in o),
+                None,
+            )
+            if prod_origin:
+                return prod_origin.rstrip("/")
         return origins[0].rstrip("/") if origins else "http://localhost:5173"
 
 
