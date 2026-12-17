@@ -39,6 +39,7 @@ def auth_client(
         "GOOGLE_REDIRECT_URI",
         "FRONTEND_URL",
         "RESEND_API_KEY",
+        "BREVO_API_KEY",
         "SMTP_HOST",
     ):
         monkeypatch.setenv(var, "")
@@ -280,3 +281,61 @@ def test_forgot_password_handles_resend_failure_and_unconfigured_prod(
     )
     assert failed.status_code == 502
     assert failed.json()["error"]["code"] == "EMAIL_DELIVERY_FAILED"
+
+
+def test_forgot_password_brevo_http_delivery(
+    auth_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brevo HTTPS API sends reset email using single-sender Gmail without custom domain."""
+    email = "brevo_user@example.com"
+    assert (
+        auth_client.post(
+            "/api/auth/register",
+            json={"email": email, "password": "StrongPass#2026"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 201
+    )
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "x" * 32)
+    monkeypatch.setenv("BREVO_API_KEY", "xkeysib-test-placeholder")
+    monkeypatch.setenv("EMAIL_FROM", "TrustPatch <owner.gmail@gmail.com>")
+    get_settings.cache_clear()
+
+    captured: dict[str, Any] = {}
+
+    class _OkBrevoResp:
+        status_code = 201
+
+        def json(self) -> dict[str, str]:
+            return {"messageId": "<msg-123@brevo.com>"}
+
+    class _OkBrevoClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_OkBrevoClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: Any) -> _OkBrevoResp:
+            captured["url"] = url
+            captured["headers"] = kwargs.get("headers")
+            captured["json"] = kwargs.get("json")
+            return _OkBrevoResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _OkBrevoClient)
+    ok = auth_client.post(
+        "/api/auth/forgot-password",
+        json={"email": email},
+        headers=CSRF_HEADERS,
+    )
+    assert ok.status_code == 200
+    assert ok.json()["dev_reset_url"] is None
+    assert captured["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert captured["headers"]["api-key"] == "xkeysib-test-placeholder"
+    assert captured["json"]["sender"] == {"name": "TrustPatch", "email": "owner.gmail@gmail.com"}
+    assert captured["json"]["to"] == [{"email": email}]

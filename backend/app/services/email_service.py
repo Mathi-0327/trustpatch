@@ -1,10 +1,12 @@
-"""Email delivery service for password reset links (Resend, SMTP, or offline dev fallback)."""
+"""Email delivery service for password reset links (Resend, Brevo, SMTP, or offline dev)."""
 
 import asyncio
 import html
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import parseaddr
+from typing import Any
 
 import httpx
 
@@ -20,14 +22,86 @@ _RESEND_SANDBOX_FROM = "TrustPatch <onboarding@resend.dev>"
 def _resolve_resend_from(raw_from: str) -> str:
     """Avoid unverified .local placeholder sender when Resend API is enabled."""
     cleaned = raw_from.strip()
-    lowered = cleaned.lower()
-    if not cleaned or ".local" in lowered:
+    if not cleaned or ".local" in cleaned.lower():
         logger.warning(
             "resend_sender_fallback",
             extra={"extra_fields": {"reason": "EMAIL_FROM uses unverified .local domain"}},
         )
         return _RESEND_SANDBOX_FROM
     return cleaned
+
+
+def _resolve_brevo_sender(raw_from: str, fallback_email: str) -> dict[str, str]:
+    """Parse sender name & verified email for Brevo's Single Sender API."""
+    name, addr = parseaddr(raw_from.strip())
+    if not addr or ".local" in addr.lower():
+        addr = fallback_email.strip()
+    if not addr or "@" not in addr or ".local" in addr.lower():
+        raise AppError(
+            "EMAIL_NOT_CONFIGURED",
+            "Set EMAIL_FROM to your verified sender email (e.g. your Gmail address) for Brevo.",
+            503,
+        )
+    return {"name": name or "TrustPatch", "email": addr}
+
+
+async def _post_email_json(
+    provider: str,
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+) -> None:
+    """Send an email via an HTTPS transactional API with structured error handling."""
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "password_reset_http_error",
+            extra={"extra_fields": {"provider": provider, "error_type": type(exc).__name__}},
+        )
+        raise AppError(
+            "EMAIL_DELIVERY_FAILED",
+            "Could not reach the email delivery service. Please try again shortly.",
+            502,
+        ) from exc
+
+    if resp.status_code < 400:
+        logger.info("password_reset_email_sent", extra={"extra_fields": {"provider": provider}})
+        return
+
+    err_detail = ""
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            err_detail = str(body.get("message") or body.get("name") or body.get("code") or "")[
+                :160
+            ]
+    except ValueError:
+        err_detail = ""
+
+    logger.warning(
+        "password_reset_provider_rejected",
+        extra={
+            "extra_fields": {
+                "provider": provider,
+                "status": resp.status_code,
+                "detail": err_detail,
+            }
+        },
+    )
+    if resp.status_code in (400, 401, 403, 422):
+        raise AppError(
+            "EMAIL_DELIVERY_FAILED",
+            "Password reset email could not be sent: check that your sender email and API key "
+            "are verified in the email provider.",
+            502,
+        )
+    raise AppError(
+        "EMAIL_DELIVERY_FAILED",
+        "Email delivery service failed to send the reset link. Please try again later.",
+        502,
+    )
 
 
 def _send_smtp_sync(
@@ -38,6 +112,12 @@ def _send_smtp_sync(
     msg: EmailMessage,
 ) -> None:
     ctx = ssl.create_default_context()
+    if port == 465:
+        with smtplib.SMTP_SSL(host, port, timeout=15, context=ctx) as server:
+            if user:
+                server.login(user, password)
+            server.send_message(msg)
+        return
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.ehlo()
         server.starttls(context=ctx)
@@ -48,7 +128,7 @@ def _send_smtp_sync(
 
 
 async def send_password_reset_email(to_email: str, reset_url: str) -> str:
-    """Send password reset email via Resend or SMTP; return active mode ('resend'|'smtp'|'dev')."""
+    """Send password reset email via Resend, Brevo, or SMTP; return active mode."""
     settings = get_settings()
     mode = settings.email_delivery_mode
 
@@ -77,61 +157,42 @@ async def send_password_reset_email(to_email: str, reset_url: str) -> str:
     )
 
     if mode == "resend":
-        from_addr = _resolve_resend_from(settings.email_from)
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    "https://api.resend.com/emails",
-                    headers={
-                        "Authorization": f"Bearer {settings.resend_api_key.strip()}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "from": from_addr,
-                        "to": [to_email],
-                        "subject": subject,
-                        "text": body_text,
-                        "html": body_html,
-                    },
-                )
-        except httpx.HTTPError as exc:
-            logger.warning(
-                "password_reset_resend_network_error",
-                extra={"extra_fields": {"error_type": type(exc).__name__}},
-            )
-            raise AppError(
-                "EMAIL_DELIVERY_FAILED",
-                "Could not reach the email delivery service. Please try again shortly.",
-                502,
-            ) from exc
-
-        if resp.status_code >= 400:
-            err_detail = ""
-            try:
-                payload = resp.json()
-                if isinstance(payload, dict):
-                    err_detail = str(payload.get("message") or payload.get("name") or "")[:160]
-            except ValueError:
-                err_detail = ""
-            logger.warning(
-                "password_reset_resend_rejected",
-                extra={"extra_fields": {"status": resp.status_code, "detail": err_detail}},
-            )
-            if resp.status_code in (401, 403, 422):
-                raise AppError(
-                    "EMAIL_DELIVERY_FAILED",
-                    "Password reset email could not be sent: sender domain or recipient is not "
-                    "authorized by the email provider.",
-                    502,
-                )
-            raise AppError(
-                "EMAIL_DELIVERY_FAILED",
-                "Email delivery service failed to send the reset link. Please try again later.",
-                502,
-            )
-
-        logger.info("password_reset_email_sent", extra={"extra_fields": {"provider": "resend"}})
+        await _post_email_json(
+            "resend",
+            "https://api.resend.com/emails",
+            {
+                "Authorization": f"Bearer {settings.resend_api_key.strip()}",
+                "Content-Type": "application/json",
+            },
+            {
+                "from": _resolve_resend_from(settings.email_from),
+                "to": [to_email],
+                "subject": subject,
+                "text": body_text,
+                "html": body_html,
+            },
+        )
         return "resend"
+
+    if mode == "brevo":
+        sender = _resolve_brevo_sender(settings.email_from, settings.smtp_user)
+        await _post_email_json(
+            "brevo",
+            "https://api.brevo.com/v3/smtp/email",
+            {
+                "accept": "application/json",
+                "content-type": "application/json",
+                "api-key": settings.brevo_api_key.strip(),
+            },
+            {
+                "sender": sender,
+                "to": [{"email": to_email}],
+                "subject": subject,
+                "textContent": body_text,
+                "htmlContent": body_html,
+            },
+        )
+        return "brevo"
 
     if mode == "smtp":
         msg = EmailMessage()
@@ -167,7 +228,7 @@ async def send_password_reset_email(to_email: str, reset_url: str) -> str:
     if settings.app_env == "production":
         logger.warning(
             "password_reset_email_unconfigured",
-            extra={"extra_fields": {"hint": "Configure RESEND_API_KEY or SMTP_HOST"}},
+            extra={"extra_fields": {"hint": "Configure RESEND_API_KEY, BREVO_API_KEY, or SMTP"}},
         )
     else:
         logger.info("password_reset_dev_mode", extra={"extra_fields": {"to": to_email}})

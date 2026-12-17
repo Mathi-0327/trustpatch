@@ -48,7 +48,7 @@ class AuthProvidersOut(BaseModel):
     """Public auth provider capabilities for the sign-in screen."""
 
     google_enabled: bool
-    email_delivery_mode: Literal["resend", "smtp", "dev"]
+    email_delivery_mode: Literal["resend", "brevo", "smtp", "dev"]
 
 
 class ForgotPasswordRequest(StrictBaseModel):

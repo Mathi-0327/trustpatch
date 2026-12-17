@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = ""
     resend_api_key: str = ""
+    brevo_api_key: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -109,10 +110,12 @@ class Settings(BaseSettings):
         return bool(self.google_client_id.strip() and self.google_client_secret.strip())
 
     @property
-    def email_delivery_mode(self) -> Literal["resend", "smtp", "dev"]:
+    def email_delivery_mode(self) -> Literal["resend", "brevo", "smtp", "dev"]:
         """Return active password-reset email transport."""
         if self.resend_api_key.strip():
             return "resend"
+        if self.brevo_api_key.strip():
+            return "brevo"
         if self.smtp_host.strip():
             return "smtp"
         return "dev"

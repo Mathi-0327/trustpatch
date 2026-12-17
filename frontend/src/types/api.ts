@@ -20,7 +20,7 @@ export interface User {
 
 export interface AuthProvidersResponse {
   google_enabled: boolean;
-  email_delivery_mode: 'resend' | 'smtp' | 'dev';
+  email_delivery_mode: 'resend' | 'brevo' | 'smtp' | 'dev';
 }
 
 export interface ForgotPasswordResponse {
