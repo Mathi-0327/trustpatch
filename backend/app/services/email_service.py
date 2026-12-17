@@ -1,5 +1,6 @@
 """Email delivery service for password reset links (Resend, SMTP, or offline dev fallback)."""
 
+import asyncio
 import html
 import smtplib
 import ssl
@@ -8,9 +9,42 @@ from email.message import EmailMessage
 import httpx
 
 from app.config import get_settings
+from app.core.errors import AppError
 from app.core.logging import get_logger
 
 logger = get_logger("trustpatch.email")
+
+_RESEND_SANDBOX_FROM = "TrustPatch <onboarding@resend.dev>"
+
+
+def _resolve_resend_from(raw_from: str) -> str:
+    """Avoid unverified .local placeholder sender when Resend API is enabled."""
+    cleaned = raw_from.strip()
+    lowered = cleaned.lower()
+    if not cleaned or ".local" in lowered:
+        logger.warning(
+            "resend_sender_fallback",
+            extra={"extra_fields": {"reason": "EMAIL_FROM uses unverified .local domain"}},
+        )
+        return _RESEND_SANDBOX_FROM
+    return cleaned
+
+
+def _send_smtp_sync(
+    host: str,
+    port: int,
+    user: str,
+    password: str,
+    msg: EmailMessage,
+) -> None:
+    ctx = ssl.create_default_context()
+    with smtplib.SMTP(host, port, timeout=15) as server:
+        server.ehlo()
+        server.starttls(context=ctx)
+        server.ehlo()
+        if user:
+            server.login(user, password)
+        server.send_message(msg)
 
 
 async def send_password_reset_email(to_email: str, reset_url: str) -> str:
@@ -43,22 +77,59 @@ async def send_password_reset_email(to_email: str, reset_url: str) -> str:
     )
 
     if mode == "resend":
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                "https://api.resend.com/emails",
-                headers={
-                    "Authorization": f"Bearer {settings.resend_api_key.strip()}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "from": settings.email_from,
-                    "to": [to_email],
-                    "subject": subject,
-                    "text": body_text,
-                    "html": body_html,
-                },
+        from_addr = _resolve_resend_from(settings.email_from)
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    "https://api.resend.com/emails",
+                    headers={
+                        "Authorization": f"Bearer {settings.resend_api_key.strip()}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "from": from_addr,
+                        "to": [to_email],
+                        "subject": subject,
+                        "text": body_text,
+                        "html": body_html,
+                    },
+                )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "password_reset_resend_network_error",
+                extra={"extra_fields": {"error_type": type(exc).__name__}},
             )
-            resp.raise_for_status()
+            raise AppError(
+                "EMAIL_DELIVERY_FAILED",
+                "Could not reach the email delivery service. Please try again shortly.",
+                502,
+            ) from exc
+
+        if resp.status_code >= 400:
+            err_detail = ""
+            try:
+                payload = resp.json()
+                if isinstance(payload, dict):
+                    err_detail = str(payload.get("message") or payload.get("name") or "")[:160]
+            except ValueError:
+                err_detail = ""
+            logger.warning(
+                "password_reset_resend_rejected",
+                extra={"extra_fields": {"status": resp.status_code, "detail": err_detail}},
+            )
+            if resp.status_code in (401, 403, 422):
+                raise AppError(
+                    "EMAIL_DELIVERY_FAILED",
+                    "Password reset email could not be sent: sender domain or recipient is not "
+                    "authorized by the email provider.",
+                    502,
+                )
+            raise AppError(
+                "EMAIL_DELIVERY_FAILED",
+                "Email delivery service failed to send the reset link. Please try again later.",
+                502,
+            )
+
         logger.info("password_reset_email_sent", extra={"extra_fields": {"provider": "resend"}})
         return "resend"
 
@@ -70,14 +141,26 @@ async def send_password_reset_email(to_email: str, reset_url: str) -> str:
         msg.set_content(body_text)
         msg.add_alternative(body_html, subtype="html")
 
-        ctx = ssl.create_default_context()
-        with smtplib.SMTP(settings.smtp_host.strip(), settings.smtp_port, timeout=15) as server:
-            server.ehlo()
-            server.starttls(context=ctx)
-            server.ehlo()
-            if settings.smtp_user.strip():
-                server.login(settings.smtp_user.strip(), settings.smtp_password)
-            server.send_message(msg)
+        try:
+            await asyncio.to_thread(
+                _send_smtp_sync,
+                settings.smtp_host.strip(),
+                settings.smtp_port,
+                settings.smtp_user.strip(),
+                settings.smtp_password,
+                msg,
+            )
+        except (smtplib.SMTPException, OSError, TimeoutError) as exc:
+            logger.warning(
+                "password_reset_smtp_error",
+                extra={"extra_fields": {"error_type": type(exc).__name__}},
+            )
+            raise AppError(
+                "EMAIL_DELIVERY_FAILED",
+                "Unable to send password reset email via SMTP. Check mail server settings.",
+                502,
+            ) from exc
+
         logger.info("password_reset_email_sent", extra={"extra_fields": {"provider": "smtp"}})
         return "smtp"
 

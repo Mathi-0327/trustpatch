@@ -1,5 +1,6 @@
 """Authentication endpoints: register, login, Google OAuth, password reset, demo, logout, me."""
 
+import asyncio
 import base64
 import hashlib
 import secrets
@@ -106,7 +107,7 @@ async def register(
     user = UserRecord(
         id=str(uuid.uuid4()),
         email=email,
-        password_hash=hash_password(body.password),
+        password_hash=await asyncio.to_thread(hash_password, body.password),
         created_at=datetime.now(UTC),
     )
     repos.users.create(user)
@@ -129,7 +130,7 @@ async def login(
     now = datetime.now(UTC)
 
     if user is None:
-        dummy_verify_password(body.password)
+        await asyncio.to_thread(dummy_verify_password, body.password)
         record_audit_event(repos.audit, None, "login_failed", {"reason": "unknown"}, ip)
         raise AppError("INVALID_CREDENTIALS", "Invalid credentials", 401)
 
@@ -145,7 +146,7 @@ async def login(
                 429,
             )
 
-    if not verify_password(body.password, user.password_hash):
+    if not await asyncio.to_thread(verify_password, body.password, user.password_hash):
         fails = user.failed_logins + 1
         lock_until = (
             now + timedelta(minutes=_LOCKOUT_MINUTES) if fails >= _MAX_FAILED_LOGINS else None
@@ -178,11 +179,12 @@ async def demo_login(
     """Sign into a locked-down sandbox demo account for hackathon evaluation."""
     user = repos.users.get_by_email(_DEMO_EMAIL)
     if user is None:
+        pw_hash = await asyncio.to_thread(hash_password, secrets.token_urlsafe(32))
         user = repos.users.create(
             UserRecord(
                 id=str(uuid.uuid4()),
                 email=_DEMO_EMAIL,
-                password_hash=hash_password(secrets.token_urlsafe(32)),
+                password_hash=pw_hash,
                 created_at=datetime.now(UTC),
             )
         )
@@ -361,11 +363,12 @@ async def google_oauth_callback(
     ip = _client_ip(request)
     user = repos.users.get_by_email(email)
     if user is None:
+        pw_hash = await asyncio.to_thread(hash_password, secrets.token_urlsafe(32))
         user = repos.users.create(
             UserRecord(
                 id=str(uuid.uuid4()),
                 email=email,
-                password_hash=hash_password(secrets.token_urlsafe(32)),
+                password_hash=pw_hash,
                 created_at=datetime.now(UTC),
             )
         )
@@ -388,6 +391,14 @@ async def forgot_password(
 ) -> ForgotPasswordResponse:
     """Request a single-use password reset link without revealing whether the email exists."""
     settings = get_settings()
+    if settings.app_env == "production" and settings.email_delivery_mode == "dev":
+        raise AppError(
+            "EMAIL_NOT_CONFIGURED",
+            "Password reset email is not configured on this server yet. Please sign in with "
+            "Google or contact the administrator.",
+            503,
+        )
+
     email = body.email.lower().strip()
     generic_msg = "If an account exists for that email, a password reset link has been sent."
     user = repos.users.get_by_email(email)
@@ -408,7 +419,11 @@ async def forgot_password(
         )
     )
     reset_url = f"{_resolve_frontend_origin(request)}/reset-password?token={quote(raw_token)}"
-    mode = await send_password_reset_email(user.email, reset_url)
+    try:
+        mode = await send_password_reset_email(user.email, reset_url)
+    except AppError:
+        repos.password_resets.invalidate_for_user(user.id, datetime.now(UTC))
+        raise
     record_audit_event(
         repos.audit, user.id, "password_reset_requested", {"mode": mode}, _client_ip(request)
     )
@@ -430,7 +445,8 @@ async def reset_password(
     if token_rec is None:
         raise AppError("INVALID_RESET_TOKEN", "Invalid or expired password reset link", 400)
 
-    repos.users.update_password(token_rec.user_id, hash_password(body.new_password))
+    pw_hash = await asyncio.to_thread(hash_password, body.new_password)
+    repos.users.update_password(token_rec.user_id, pw_hash)
     repos.password_resets.mark_used(token_rec.id, now)
     repos.password_resets.invalidate_for_user(token_rec.user_id, now)
     record_audit_event(

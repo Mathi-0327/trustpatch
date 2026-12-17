@@ -44,6 +44,11 @@ body {
   color: rgb(var(--tp-ink));
 }
 
+/* Instant tactile feedback on button presses */
+button:not(:disabled):active {
+  transform: scale(0.985);
+}
+
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
@@ -132,6 +137,116 @@ body {
   height: 8px !important;
   margin-top: 6px;
   margin-left: 4px;
+}
+
+/* Fast website entrance & staggered section animations (GPU-composited) */
+@keyframes tpEnterUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tpEnterDown {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tpEnterScale {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tpCurtainExit {
+  0% {
+    opacity: 1;
+  }
+  55% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes tpMarkIntro {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  35% {
+    opacity: 1;
+    transform: scale(1.02);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes tpScanBeam {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.tp-enter-up {
+  animation: tpEnterUp 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tp-enter-down {
+  animation: tpEnterDown 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tp-enter-scale {
+  animation: tpEnterScale 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tp-delay-1 {
+  animation-delay: 50ms;
+}
+
+.tp-delay-2 {
+  animation-delay: 100ms;
+}
+
+.tp-delay-3 {
+  animation-delay: 150ms;
+}
+
+.tp-delay-4 {
+  animation-delay: 200ms;
+}
+
+.tp-entrance-veil {
+  animation: tpCurtainExit 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.tp-entrance-mark {
+  animation: tpMarkIntro 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.tp-scan-beam {
+  animation: tpScanBeam 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

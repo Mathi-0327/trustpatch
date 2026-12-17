@@ -18,11 +18,13 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api/client';
 import { useTheme } from '../context/ThemeContext';
 import type { User } from '../types/api';
+import { writeOAuthPending } from '../utils/sessionHint';
 import { BrandMark } from '../components/BrandMark';
 
 interface AuthPageProps {
   onAuthenticated: (user: User, loadDemoSample?: boolean) => void;
   notice?: string;
+  serverWarming?: boolean;
 }
 
 const PIPELINE_STEPS = [
@@ -90,7 +92,7 @@ function GoogleMark() {
   );
 }
 
-export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
+export function AuthPage({ onAuthenticated, notice, serverWarming = false }: AuthPageProps) {
   const { theme, toggleTheme } = useTheme();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -101,36 +103,62 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(oauthError);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [devResetUrl, setDevResetUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [slowAuth, setSlowAuth] = useState(false);
 
   useEffect(() => {
     if (oauthError) {
+      writeOAuthPending(false);
       setError(oauthError);
     }
   }, [oauthError]);
 
+  useEffect(() => {
+    if (!busy) {
+      setSlowAuth(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlowAuth(true), 2000);
+    return () => window.clearTimeout(timer);
+  }, [busy]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import('./WorkspacePage');
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const preloadWorkspace = () => {
+    void import('./WorkspacePage');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setErrorCode(null);
     setResetMessage(null);
     setDevResetUrl(null);
     setBusy(true);
+    const cleanedEmail = email.trim();
     try {
       if (mode === 'forgot') {
-        const res = await api.forgotPassword(email);
+        const res = await api.forgotPassword(cleanedEmail);
         setResetMessage(res.message);
         setDevResetUrl(res.dev_reset_url);
         return;
       }
       if (mode === 'register') {
-        await api.register(email, password);
+        await api.register(cleanedEmail, password);
       }
-      const user = await api.login(email, password);
+      const user = await api.login(cleanedEmail, password);
       onAuthenticated(user, false);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Authentication failed');
+      setErrorCode(err instanceof ApiError ? err.code : null);
     } finally {
       setBusy(false);
     }
@@ -138,6 +166,7 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
 
   const handleGoogleSignIn = () => {
     setError(null);
+    writeOAuthPending(true);
     const nextPath =
       location.pathname.startsWith('/scans/') || location.pathname === '/history'
         ? location.pathname
@@ -160,7 +189,7 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
 
   return (
     <div className="min-h-screen bg-tp-bg text-tp-ink flex flex-col">
-      <header className="border-b border-tp-border bg-tp-surface/90 backdrop-blur-md sticky top-0 z-20">
+      <header className="tp-enter-down border-b border-tp-border bg-tp-surface/90 backdrop-blur-md sticky top-0 z-20">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-6">
           <div className="flex items-center gap-2.5 font-display text-[15px] font-bold tracking-tight">
             <BrandMark className="h-6 w-6" />
@@ -196,10 +225,12 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
             <button
               type="button"
               onClick={handleDemo}
+              onMouseEnter={preloadWorkspace}
+              onFocus={preloadWorkspace}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 rounded-btn bg-tp-primary px-3.5 py-1.5 text-xs font-semibold text-tp-primaryInk hover:opacity-90 transition disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-btn bg-tp-primary px-3.5 py-1.5 text-xs font-semibold text-tp-primaryInk hover:opacity-90 active:scale-[0.98] transition disabled:opacity-50"
             >
-              Launch Demo
+              {busy ? 'Connecting…' : 'Launch Demo'}
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
@@ -210,29 +241,31 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
         <section className="mx-auto max-w-6xl px-6 py-12 lg:py-20">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
             <div className="lg:col-span-7 space-y-7">
-              <div className="inline-flex items-center gap-2 rounded-full border border-tp-border bg-tp-surface px-3.5 py-1 text-xs font-medium text-tp-muted shadow-card">
+              <div className="tp-enter-up tp-delay-1 inline-flex items-center gap-2 rounded-full border border-tp-border bg-tp-surface px-3.5 py-1 text-xs font-medium text-tp-muted shadow-card">
                 <span className="h-2 w-2 rounded-full bg-tp-accent" aria-hidden="true" />
                 Deterministic SAST · Plain-Language Remediation · Re-Scan Proof
               </div>
 
-              <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-tp-ink leading-[1.1]">
+              <h1 className="tp-enter-up tp-delay-2 font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-tp-ink leading-[1.1]">
                 AI Can Write Your Code. TrustPatch Proves It&apos;s Safe.
               </h1>
 
-              <p className="max-w-xl text-base text-tp-muted leading-relaxed">
+              <p className="tp-enter-up tp-delay-3 max-w-xl text-base text-tp-muted leading-relaxed">
                 Audit code across 14 languages before it ships. Rules detect every vulnerability
                 deterministically, plain-language cards explain real-world impact, and every patch is
                 verified on an isolated copy before you accept it.
               </p>
 
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="tp-enter-up tp-delay-3 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={handleDemo}
+                  onMouseEnter={preloadWorkspace}
+                  onFocus={preloadWorkspace}
                   disabled={busy}
-                  className="inline-flex items-center gap-2 rounded-btn bg-tp-primary px-5 py-2.5 text-sm font-semibold text-tp-primaryInk hover:opacity-90 transition shadow-card disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-btn bg-tp-primary px-5 py-2.5 text-sm font-semibold text-tp-primaryInk hover:opacity-90 active:scale-[0.98] transition shadow-card disabled:opacity-50"
                 >
-                  Try interactive demo sample
+                  {busy ? 'Opening Studio…' : 'Try interactive demo sample'}
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
                 <a
@@ -243,7 +276,7 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
                 </a>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-tp-border">
+              <div className="tp-enter-up tp-delay-4 grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-tp-border">
                 <div className="flex items-start gap-2.5">
                   <ShieldCheck className="h-4 w-4 text-tp-accent mt-0.5 shrink-0" aria-hidden="true" />
                   <div>
@@ -268,7 +301,7 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
               </div>
             </div>
 
-            <div className="lg:col-span-5">
+            <div className="lg:col-span-5 tp-enter-scale tp-delay-2">
               <div className="rounded-card border border-tp-border bg-tp-surface p-6 sm:p-7 shadow-elevated space-y-5">
                 <div>
                   <h2 className="font-display text-lg font-bold text-tp-ink">
@@ -320,6 +353,7 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
                         onClick={() => {
                           setMode('login');
                           setError(null);
+                          setErrorCode(null);
                           setResetMessage(null);
                         }}
                         className={`rounded-[5px] py-1.5 text-xs font-semibold transition ${
@@ -335,6 +369,7 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
                         onClick={() => {
                           setMode('register');
                           setError(null);
+                          setErrorCode(null);
                           setResetMessage(null);
                         }}
                         className={`rounded-[5px] py-1.5 text-xs font-semibold transition ${
@@ -442,25 +477,54 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
                   {error && (
                     <div
                       role="alert"
-                      className="rounded-btn border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-300"
+                      className="rounded-btn border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-300 space-y-1.5"
                     >
-                      {error}
+                      <div>{error}</div>
+                      {mode === 'register' && errorCode === 'EMAIL_EXISTS' && (
+                        <div className="text-[11px] text-tp-muted">
+                          This email may already have an account (or was used with Google).{' '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMode('login');
+                              setError(null);
+                              setErrorCode(null);
+                            }}
+                            className="font-semibold text-tp-ink underline underline-offset-2 hover:opacity-80"
+                          >
+                            Switch to Sign in
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 
                   <button
                     type="submit"
+                    onMouseEnter={preloadWorkspace}
                     disabled={busy}
-                    className="w-full rounded-btn bg-tp-primary py-2.5 text-sm font-semibold text-tp-primaryInk hover:opacity-90 transition disabled:opacity-50"
+                    className="w-full rounded-btn bg-tp-primary py-2.5 text-sm font-semibold text-tp-primaryInk hover:opacity-90 active:scale-[0.99] transition disabled:opacity-50"
                   >
                     {busy
-                      ? 'Please wait…'
+                      ? slowAuth || serverWarming
+                        ? 'Waking analysis server…'
+                        : mode === 'login'
+                          ? 'Signing in…'
+                          : mode === 'register'
+                            ? 'Creating account…'
+                            : 'Sending reset link…'
                       : mode === 'login'
                         ? 'Sign in'
                         : mode === 'register'
                           ? 'Register & Sign in'
                           : 'Send reset link'}
                   </button>
+
+                  {busy && (slowAuth || serverWarming) && (
+                    <p className="text-center text-[11px] text-tp-muted">
+                      Waking the analysis server after inactivity (usually a few seconds)…
+                    </p>
+                  )}
 
                   {mode === 'forgot' && (
                     <button
@@ -490,10 +554,16 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
                 <button
                   type="button"
                   onClick={handleDemo}
+                  onMouseEnter={preloadWorkspace}
+                  onFocus={preloadWorkspace}
                   disabled={busy}
-                  className="w-full rounded-btn border border-tp-accent/40 bg-tp-accent/10 py-2.5 text-sm font-semibold text-tp-accent hover:bg-tp-accent/15 transition disabled:opacity-50"
+                  className="w-full rounded-btn border border-tp-accent/40 bg-tp-accent/10 py-2.5 text-sm font-semibold text-tp-accent hover:bg-tp-accent/15 active:scale-[0.99] transition disabled:opacity-50"
                 >
-                  Try demo sample (no signup required)
+                  {busy
+                    ? slowAuth || serverWarming
+                      ? 'Waking server for demo…'
+                      : 'Launching demo…'
+                    : 'Try demo sample (no signup required)'}
                 </button>
               </div>
             </div>
@@ -515,7 +585,7 @@ export function AuthPage({ onAuthenticated, notice }: AuthPageProps) {
               {PIPELINE_STEPS.map(({ num, title, desc, Icon }) => (
                 <div
                   key={title}
-                  className="rounded-card border border-tp-border bg-tp-surface p-5 shadow-card flex flex-col justify-between"
+                  className="rounded-card border border-tp-border bg-tp-surface p-5 shadow-card hover:border-tp-borderStrong hover:-translate-y-0.5 transition flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-center justify-between">

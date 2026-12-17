@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import {
@@ -18,9 +18,12 @@ import { ExplainPanel } from '../components/ExplainPanel';
 import { FindingsPanel } from '../components/FindingsPanel';
 import { FixPanel } from '../components/FixPanel';
 import { ProjectExplorerPane } from '../components/ProjectExplorerPane';
-import { ReportPanel } from '../components/ReportPanel';
 import { StatusTimeline } from '../components/StatusTimeline';
 import { VerifyPanel } from '../components/VerifyPanel';
+
+const ReportPanel = lazy(() =>
+  import('../components/ReportPanel').then((m) => ({ default: m.ReportPanel }))
+);
 import type { Finding } from '../types/api';
 import {
   exportProjectAsZip,
@@ -147,11 +150,13 @@ export function WorkspacePage({
   const samplesQuery = useQuery({
     queryKey: ['samples'],
     queryFn: () => api.listSamples(),
+    staleTime: 5 * 60_000,
   });
 
   const languagesQuery = useQuery({
     queryKey: ['languages'],
     queryFn: () => api.listLanguages(),
+    staleTime: 5 * 60_000,
   });
 
   const languages = useMemo(() => languagesQuery.data ?? [], [languagesQuery.data]);
@@ -403,11 +408,11 @@ export function WorkspacePage({
   }, [hasRunningProjectScans, projectFiles]);
 
   const refreshScanData = async () => {
+    void queryClient.invalidateQueries({ queryKey: ['scans-list'] });
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['scan', activeScanId] }),
       queryClient.invalidateQueries({ queryKey: ['scan-patched', activeScanId] }),
       queryClient.invalidateQueries({ queryKey: ['findings', activeScanId] }),
-      queryClient.invalidateQueries({ queryKey: ['scans-list'] }),
     ]);
   };
 
@@ -553,8 +558,8 @@ export function WorkspacePage({
     setActionBusy(true);
     try {
       await api.approveFix(findingId, customDiff);
-      await refreshScanData();
       setActiveTab('verify');
+      await refreshScanData();
     } catch (err) {
       setScanError(err instanceof ApiError ? err.message : 'Verification failed');
     } finally {
@@ -566,8 +571,8 @@ export function WorkspacePage({
     setActionBusy(true);
     try {
       await api.rejectFix(findingId);
-      await refreshScanData();
       setActiveTab('explain');
+      await refreshScanData();
     } finally {
       setActionBusy(false);
     }
@@ -587,8 +592,8 @@ export function WorkspacePage({
     setActionBusy(true);
     try {
       await api.explainFinding(findingId);
-      await refreshScanData();
       setActiveTab('explain');
+      await refreshScanData();
     } finally {
       setActionBusy(false);
     }
@@ -598,8 +603,8 @@ export function WorkspacePage({
     setActionBusy(true);
     try {
       await api.markFalsePositive(findingId);
-      await refreshScanData();
       setActiveTab('findings');
+      await refreshScanData();
     } finally {
       setActionBusy(false);
     }
@@ -610,8 +615,8 @@ export function WorkspacePage({
     setActionBusy(true);
     try {
       await api.approveAllFixes(activeScanId);
-      await refreshScanData();
       setActiveTab('report');
+      await refreshScanData();
     } finally {
       setActionBusy(false);
     }
@@ -633,7 +638,7 @@ export function WorkspacePage({
   const hasProject = projectType !== null && projectFiles.length > 0;
 
   return (
-    <div className="flex-1 flex flex-col max-w-[1680px] w-full mx-auto">
+    <div className="tp-enter-up flex-1 flex flex-col max-w-[1680px] w-full mx-auto">
       {(scanError || (scan?.warnings && scan.warnings.length > 0)) && (
         <div className="px-4 sm:px-6 pt-3 space-y-2">
           {scanError && (
@@ -1003,14 +1008,22 @@ export function WorkspacePage({
                   />
                 )}
                 {activeTab === 'report' && (
-                  <ReportPanel
-                    scan={scan}
-                    findings={findings}
-                    hasCorrectedCode={Boolean(
-                      patchedQuery.data?.code && patchedQuery.data.code !== code
-                    )}
-                    onDownloadCorrected={handleDownloadCorrected}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="rounded-card border border-tp-border bg-tp-surface p-8 text-center text-xs text-tp-muted">
+                        Loading report view…
+                      </div>
+                    }
+                  >
+                    <ReportPanel
+                      scan={scan}
+                      findings={findings}
+                      hasCorrectedCode={Boolean(
+                        patchedQuery.data?.code && patchedQuery.data.code !== code
+                      )}
+                      onDownloadCorrected={handleDownloadCorrected}
+                    />
+                  </Suspense>
                 )}
               </>
             )}

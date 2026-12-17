@@ -61,7 +61,7 @@ export function HistoryPage() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-6 sm:py-8 space-y-8">
+    <div className="tp-enter-up mx-auto w-full max-w-6xl px-4 sm:px-6 py-6 sm:py-8 space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-tp-ink">

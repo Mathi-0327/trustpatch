@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 from app.config import get_settings
+from app.core.rate_limit import limiter
 from app.db.session import create_db_engine, get_db_session, get_session_factory, init_db
 from app.main import app
 from fastapi.testclient import TestClient
@@ -32,6 +33,17 @@ def auth_client(
         finally:
             sess.close()
 
+    for var in (
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+        "GOOGLE_REDIRECT_URI",
+        "FRONTEND_URL",
+        "RESEND_API_KEY",
+        "SMTP_HOST",
+    ):
+        monkeypatch.setenv(var, "")
+    get_settings.cache_clear()
+
     app.dependency_overrides[get_db_session] = _override_db
     monkeypatch.setattr("app.api.scans.get_session_factory", lambda: factory)
 
@@ -39,6 +51,7 @@ def auth_client(
         yield client
 
     app.dependency_overrides.clear()
+    limiter._storage.reset()
     get_settings.cache_clear()
     engine.dispose()
 
@@ -202,8 +215,68 @@ def test_resolved_frontend_url_prefers_non_localhost_in_production() -> None:
     from app.config import Settings
 
     cfg = Settings(
+        _env_file=None,  # type: ignore[call-arg]
         app_env="production",
         secret_key="x" * 32,
         allowed_origins="http://localhost:5173,https://trustpatch-blond.vercel.app",
     )
     assert cfg.resolved_frontend_url == "https://trustpatch-blond.vercel.app"
+
+
+def test_forgot_password_handles_resend_failure_and_unconfigured_prod(
+    auth_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forgot-password returns structured 502/503 errors instead of 500 on provider failure."""
+    email = "mailer_err@example.com"
+    assert (
+        auth_client.post(
+            "/api/auth/register",
+            json={"email": email, "password": "StrongPass#2026"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 201
+    )
+
+    # 1. Production with no email provider returns 503 EMAIL_NOT_CONFIGURED (never silent 200)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "x" * 32)
+    get_settings.cache_clear()
+    unconf = auth_client.post(
+        "/api/auth/forgot-password",
+        json={"email": email},
+        headers=CSRF_HEADERS,
+    )
+    assert unconf.status_code == 503
+    assert unconf.json()["error"]["code"] == "EMAIL_NOT_CONFIGURED"
+
+    # 2. Resend 403 domain/recipient restriction returns clean 502 EMAIL_DELIVERY_FAILED
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key_placeholder")
+    get_settings.cache_clear()
+
+    class _FailResendResp:
+        status_code = 403
+
+        def json(self) -> dict[str, str]:
+            return {"message": "You can only send testing emails to your own email address."}
+
+    class _FailResendClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_FailResendClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, _url: str, **_kwargs: Any) -> _FailResendResp:
+            return _FailResendResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FailResendClient)
+    failed = auth_client.post(
+        "/api/auth/forgot-password",
+        json={"email": email},
+        headers=CSRF_HEADERS,
+    )
+    assert failed.status_code == 502
+    assert failed.json()["error"]["code"] == "EMAIL_DELIVERY_FAILED"

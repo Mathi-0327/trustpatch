@@ -8,10 +8,11 @@ import { BrandMark } from './BrandMark';
 interface AppHeaderProps {
   user: User;
   health: HealthResponse | undefined;
+  syncingSession?: boolean;
   onLogout: () => void;
 }
 
-export function AppHeader({ user, health, onLogout }: AppHeaderProps) {
+export function AppHeader({ user, health, syncingSession = false, onLogout }: AppHeaderProps) {
   const location = useLocation();
   const { theme, toggleTheme } = useTheme();
   const [statusOpen, setStatusOpen] = useState(false);
@@ -62,6 +63,13 @@ export function AppHeader({ user, health, onLogout }: AppHeaderProps) {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {!health && syncingSession && (
+            <div className="hidden lg:inline-flex items-center gap-2 rounded-full border border-tp-border bg-tp-surfaceAlt/70 px-3 py-1 text-[11px] font-medium whitespace-nowrap text-tp-muted">
+              <span className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
+              <span>Waking server…</span>
+            </div>
+          )}
+
           {health && (
             <div className="relative hidden lg:block">
               <button
